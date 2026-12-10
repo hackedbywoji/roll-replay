@@ -1,0 +1,130 @@
+# Roll Replay
+
+[![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
+[![YOLO11](https://img.shields.io/badge/YOLO-11-00FFFF.svg)](https://docs.ultralytics.com/)
+[![ByteTrack](https://img.shields.io/badge/tracker-ByteTrack-orange.svg)](https://github.com/ifzhang/ByteTrack)
+[![OpenCV](https://img.shields.io/badge/OpenCV-4.10-green.svg)](https://opencv.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+Computer vision for grappling: point it at a training clip and it tracks the two
+athletes, draws their trails on the mat, and turns the roll into shareable
+numbers — distance covered, time visible, and where each fighter spent the
+roll.
+
+Built in a weekend, running on a single fixed camera, with the footage and
+the model under your control. No wearables, no multi-camera rig, no cloud.
+
+## Demo
+
+Input: 26 seconds of BJJ training, two athletes on a mat, one fixed camera.
+Output: the same clip with both fighters tracked, labelled and trailed, plus
+a per-second timeline of their positions.
+
+| | Fighter A (white gi) | Fighter B (grey gi) |
+| --- | --- | --- |
+| Time visible | 25.0 s of 26.1 s | 17.1 s of 26.1 s |
+| Distance covered | 2,316 px | 1,278 px |
+| Avg. speed | 92.8 px/s | 74.8 px/s |
+| Zone | 91% centre | 90% centre |
+
+Full output for this clip: [`examples/stats_8611714.json`](examples/stats_8611714.json)
+(783 frames, 29.97 fps, 1280×720 output).
+
+Footage: [Pexels, RDNE Stock project](https://www.pexels.com/video/video-of-a-men-fighting-together-8611714/)
+(free license). Two more clips from the same session work out of the box:
+[8611644](https://www.pexels.com/video/two-men-doing-jiu-jitsu-8611644/)
+and [8611520](https://www.pexels.com/video/men-grappling-each-other-8611520/).
+
+## How it works
+
+| Stage | Tool | What it does |
+| --- | --- | --- |
+| Detection | YOLO11 (`yolo11n.pt`) | Finds every person in each frame |
+| Tracking | ByteTrack | Keeps each athlete's identity stable frame to frame |
+| Stabilisation | Two-pass selection + smoothing | Keeps only the two longest-lived tracks, smooths the feet point, drops tracker fragments |
+| Rendering | OpenCV | Boxes, trails, HUD and the annotated video |
+| Stats | JSON timeline | Positions at 10 Hz, distance, speed and zone shares |
+
+Why two passes: when two bodies are fully entangled, the detector sees one
+person and the tracker spawns new identities. Pass 1 records everything;
+pass 2 renders only the two track IDs seen in the most frames, so the labels
+stay stable (Fighter A / Fighter B) for the whole clip.
+
+The tracker config lives in [`trackers/bytetrack_grappling.yaml`](trackers/bytetrack_grappling.yaml):
+a longer `track_buffer` (90 frames) so tracks survive occlusions, and a
+higher `new_track_thresh` (0.4) so weak detections don't spawn new identities.
+
+## Quickstart
+
+```bash
+git clone https://github.com/hackedbywoji/roll-replay.git
+cd roll-replay
+python3 -m venv .venv && source .venv/bin/activate
+
+# CPU-only torch first (the full wheel is ~540 MB and you don't need CUDA here)
+pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+pip install -r requirements.txt
+```
+
+Get a clip (any fixed-camera grappling video works; the Pexels ones above are
+free and ready):
+
+```bash
+python src/track.py --input footage/pexels_8611714.mp4 \
+    --output out/tracked.mp4 \
+    --stats out/stats.json \
+    --trail-map out/trail_map.png
+```
+
+Outputs:
+
+- `out/tracked.mp4` — annotated video: boxes, trails, HUD
+- `out/stats.json` — per-fighter stats + 10 Hz position timeline
+- `out/trail_map.png` — trails plotted on the mat
+
+On Google Colab (free GPU), the same command runs as-is after
+`pip install -r requirements.txt`.
+
+## Project structure
+
+```
+roll-replay/
+├── src/
+│   └── track.py                  # detection + tracking + rendering + stats
+├── trackers/
+│   └── bytetrack_grappling.yaml # ByteTrack tuned for entangled athletes
+├── examples/
+│   └── stats_8611714.json       # example output for the demo clip
+├── requirements.txt
+├── LICENSE
+└── README.md
+```
+
+## Known limitations
+
+- **Fully entangled bodies merge into one detection.** YOLO sees one person
+  when the two athletes are completely wrapped up, so the second fighter
+  briefly disappears. The tracker recovers when they separate.
+- **Distances are in pixels, not metres.** The camera is a side view, so
+  there is no real-world scale yet. A court/mat homography is on the roadmap.
+- **Positions are not classified yet.** This version tracks *where* the
+  athletes are, not *what* position they are in (guard, mount, back...).
+  That is phase 2.
+
+## Roadmap
+
+- [ ] Position classifier (guard / mount / back / side control) trained on the
+  [Ljubljana BJJ Positions dataset](https://vicos.si/resources/jiujitsu/)
+  (120k labelled images, 10 positions)
+- [ ] Top / bottom timeline: who is on top, and for how long
+- [ ] Real-world units via mat homography
+- [ ] Web dashboard to browse analysed rolls
+
+## Credits
+
+- Footage: RDNE Stock project, via [Pexels](https://www.pexels.com/)
+- Detection & tracking: [Ultralytics YOLO](https://docs.ultralytics.com/)
+
+## License
+
+MIT — see [LICENSE](LICENSE).
