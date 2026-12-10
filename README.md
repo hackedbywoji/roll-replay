@@ -14,6 +14,8 @@ roll.
 Built in a weekend, running on a single fixed camera, with the footage and
 the model under your control. No wearables, no multi-camera rig, no cloud.
 
+![Roll Replay demo — two grapplers tracked with trails on the mat](assets/image.gif)
+
 ## Demo
 
 Input: 26 seconds of BJJ training, two athletes on a mat, one fixed camera.
@@ -124,6 +126,19 @@ roll-replay/
 
 - Footage: RDNE Stock project, via [Pexels](https://www.pexels.com/)
 - Detection & tracking: [Ultralytics YOLO](https://docs.ultralytics.com/)
+
+## Related work
+
+- [Baker Bruce — AI rebuilds a football playbook from TV footage](https://www.linkedin.com/posts/baker-bruce_recently-for-fun-i-built-an-algorithm-that-activity-7457577456825257985-xzo9)
+  (LinkedIn, May 2026): player detection at two resolutions, vanishing-point
+  perspective correction, homography to real-world yards, k-means team
+  classification, and a rebuilt top-down field map. The inspiration for this
+  project — and the format to beat: a short demo video with the pipeline
+  explained in the post.
+- [Using Computer Vision and Machine Learning to Automatically Classify NFL Game Film and Develop a Player Tracking System](https://www.sloansportsconference.com/research-papers/using-computer-vision-and-machine-learning-to-automatically-classify-nfl-game-film-and-develop-a-player-tracking-system)
+  (MIT Sloan Sports Analytics Conference): automated classification of NFL
+  All-22 film — formations, routes and player speeds — from wide-angle
+  footage. The wider the shot, the more the tracking has to work with.
 
 ## License
 
