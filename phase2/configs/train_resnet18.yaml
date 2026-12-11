@@ -1,0 +1,27 @@
+# ResNet18 fine-tuning config (Experiment 1, see phase2-plan.md §3).
+# Run: PYTHONPATH=src python -m phase2.train --config configs/train_resnet18.yaml
+model:
+  name: resnet18
+  num_classes: 18
+  pretrained: true
+
+data:
+  image_size: 224
+  batch_size: 64
+  num_workers: 2
+  image_ext: ".jpg"  # confirmed in the first Colab session with `unzip -l`
+
+training:
+  epochs: 12
+  freeze_epochs: 2          # train head only, then unfreeze the backbone
+  lr_head: 0.001
+  lr_backbone: 0.0001
+  weight_decay: 0.0001
+  label_smoothing: 0.1
+  patience: 3               # early stopping on validation macro-F1
+  seed: 42
+  class_weighted_loss: true # inverse-frequency weights; do NOT combine with a weighted sampler
+  amp: true                 # mixed precision on the T4
+
+logging:
+  mlflow_experiment: "bjj-position-resnet18"

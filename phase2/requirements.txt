@@ -1,0 +1,12 @@
+# Phase 2 dependencies. Training runs in Google Colab (GPU torch); the
+# Dockerfile installs the CPU torch wheel first, then this file.
+torch>=2.0
+torchvision>=0.15
+numpy
+pillow
+scikit-learn
+mlflow
+matplotlib
+pyyaml
+gradio
+pytest

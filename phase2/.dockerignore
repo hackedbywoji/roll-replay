@@ -1,0 +1,9 @@
+mlruns/
+runs/
+__pycache__/
+*.pyc
+.venv/
+data/
+*.zip
+*.pt
+!weights/.gitkeep

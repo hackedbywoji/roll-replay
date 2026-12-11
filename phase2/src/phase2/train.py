@@ -1,0 +1,333 @@
+"""Image-model training (Experiments 1-2, phase2-plan.md §3).
+
+Fine-tunes ResNet18 / EfficientNet-B0 / MobileNetV3-Large on the BJJ
+Positions Dataset: AMP, class-weighted cross-entropy + label smoothing,
+AdamW with a cosine schedule, two-phase training (head only, then full
+unfreeze), early stopping on validation macro-F1, checkpointing every epoch
+(best + last) and --resume support for Colab sessions that die mid-run.
+
+Run from phase2/:
+    PYTHONPATH=src python -m phase2.train --config configs/train_resnet18.yaml \\
+        --annotations /path/to/annotations.json --images-root /path/to/images \\
+        --checkpoint-dir /content/drive/MyDrive/roll-replay-phase2/resnet18
+"""
+
+import argparse
+import json
+import os
+import time
+
+import torch
+import yaml
+from sklearn.metrics import accuracy_score, f1_score
+from torch import nn
+from torch.utils.data import DataLoader
+
+from .data import (
+    BJJDataset,
+    build_transforms,
+    class_weights,
+    load_annotations,
+    load_split,
+    split_entries,
+)
+from .evaluate import classification_report_text, confusion_matrix_png
+from .model import build_model
+from .utils import get_device, seed_all
+
+
+def _head_params(model, name):
+    """Split model parameters into (backbone, head) groups."""
+    if name == "resnet18":
+        head = [model.fc]
+    elif name == "efficientnet_b0" or name == "mobilenet_v3_large":
+        head = [model.classifier]
+    else:
+        raise ValueError(f"unknown model {name!r}")
+    head_ids = {id(p) for m in head for p in m.parameters()}
+    backbone = [p for p in model.parameters() if id(p) not in head_ids]
+    head_params = [p for m in head for p in m.parameters()]
+    return backbone, head_params
+
+
+def _freeze(model, name, freeze: bool):
+    """Freeze/unfreeze the backbone; the head always trains."""
+    backbone, _ = _head_params(model, name)
+    for p in backbone:
+        p.requires_grad = not freeze
+
+
+def _build_optimizer(model, name, cfg, unfrozen: bool):
+    """AdamW. Frozen phase: head only at lr_head. Unfrozen: backbone at
+    lr_backbone, head at lr_head."""
+    backbone, head = _head_params(model, name)
+    if unfrozen:
+        return torch.optim.AdamW(
+            [
+                {"params": backbone, "lr": cfg["training"]["lr_backbone"]},
+                {"params": head, "lr": cfg["training"]["lr_head"]},
+            ],
+            weight_decay=cfg["training"]["weight_decay"],
+        )
+    return torch.optim.AdamW(
+        head,
+        lr=cfg["training"]["lr_head"],
+        weight_decay=cfg["training"]["weight_decay"],
+    )
+
+
+def _predict_all(model, loader, device):
+    model.eval()
+    preds, labels, images = [], [], []
+    with torch.no_grad():
+        for imgs, target, names in loader:
+            logits = model(imgs.to(device))
+            preds.extend(logits.argmax(dim=1).cpu().tolist())
+            labels.extend(target.tolist())
+            images.extend(names)
+    return labels, preds, images
+
+
+def _save_checkpoint(path, model, optimizer, scheduler, epoch, best_f1,
+                     unfrozen, config):
+    torch.save(
+        {
+            "model_state": model.state_dict(),
+            "optimizer_state": optimizer.state_dict(),
+            "scheduler_state": scheduler.state_dict() if scheduler else None,
+            "epoch": epoch,
+            "best_macro_f1": best_f1,
+            "unfrozen": unfrozen,
+            "config": config,
+        },
+        path,
+    )
+
+
+def train(args) -> dict:
+    with open(args.config, encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+    model_name = cfg["model"]["name"]
+    seed_all(cfg["training"].get("seed", 42))
+    device = get_device(args.device)
+    use_amp = cfg["training"].get("amp", True) and device.type == "cuda"
+    os.makedirs(args.out_dir, exist_ok=True)
+    os.makedirs(args.checkpoint_dir, exist_ok=True)
+
+    entries = load_annotations(args.annotations)
+    stream_to_split = load_split(args.split_config)
+    splits = split_entries(entries, stream_to_split)
+    train_entries, val_entries = splits["train"], splits["validation"]
+    print(
+        f"train={len(train_entries)} val={len(val_entries)} "
+        f"test={len(splits['test'])} (test untouched)"
+    )
+
+    image_size = cfg["data"].get("image_size", 224)
+    train_ds = BJJDataset(
+        train_entries,
+        args.images_root,
+        transform=build_transforms(image_size, train=True),
+        image_ext=args.image_ext,
+    )
+    val_ds = BJJDataset(
+        val_entries,
+        args.images_root,
+        transform=build_transforms(image_size, train=False),
+        image_ext=args.image_ext,
+    )
+    train_loader = DataLoader(
+        train_ds,
+        batch_size=cfg["data"].get("batch_size", 64),
+        shuffle=True,
+        num_workers=cfg["data"].get("num_workers", 2),
+    )
+    val_loader = DataLoader(
+        val_ds,
+        batch_size=cfg["data"].get("batch_size", 64),
+        shuffle=False,
+        num_workers=cfg["data"].get("num_workers", 2),
+    )
+
+    model = build_model(
+        model_name,
+        num_classes=cfg["model"].get("num_classes", 18),
+        pretrained=cfg["model"].get("pretrained", True),
+    ).to(device)
+    weights = class_weights(train_entries).to(device)
+    criterion = nn.CrossEntropyLoss(
+        weight=weights if cfg["training"].get("class_weighted_loss", True) else None,
+        label_smoothing=cfg["training"].get("label_smoothing", 0.1),
+    )
+
+    epochs = cfg["training"]["epochs"]
+    freeze_epochs = cfg["training"].get("freeze_epochs", 0)
+    patience = cfg["training"].get("patience", 3)
+
+    start_epoch, best_f1, best_epoch = 1, -1.0, -1
+    unfrozen = freeze_epochs == 0
+    _freeze(model, model_name, freeze=not unfrozen)
+    optimizer = _build_optimizer(model, model_name, cfg, unfrozen)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+        optimizer, T_max=epochs
+    )
+    scaler = torch.amp.GradScaler("cuda") if use_amp else None
+
+    if args.resume:
+        ckpt = torch.load(args.resume, map_location=device, weights_only=False)
+        model.load_state_dict(ckpt["model_state"])
+        optimizer.load_state_dict(ckpt["optimizer_state"])
+        if ckpt.get("scheduler_state"):
+            scheduler.load_state_dict(ckpt["scheduler_state"])
+        start_epoch = ckpt["epoch"] + 1
+        best_f1 = ckpt["best_macro_f1"]
+        best_epoch = ckpt["epoch"]
+        unfrozen = ckpt.get("unfrozen", unfrozen)
+        _freeze(model, model_name, freeze=not unfrozen)
+        print(f"resumed from {args.resume} at epoch {start_epoch}")
+
+    mlflow = None
+    if not args.no_mlflow:
+        import mlflow
+
+        mlflow.set_tracking_uri(args.mlflow_uri)
+        mlflow.set_experiment(cfg["logging"].get("mlflow_experiment", "bjj-position"))
+        mlflow.start_run()
+        flat = {}
+        for section, values in cfg.items():
+            if isinstance(values, dict):
+                for k, v in values.items():
+                    flat[f"{section}.{k}"] = v
+            else:
+                flat[section] = values
+        mlflow.log_params(flat)
+
+    history = []
+    try:
+        for epoch in range(start_epoch, epochs + 1):
+            if not unfrozen and epoch > freeze_epochs:
+                unfrozen = True
+                _freeze(model, model_name, freeze=False)
+                optimizer = _build_optimizer(model, model_name, cfg, True)
+                scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+                    optimizer, T_max=max(epochs - epoch + 1, 1)
+                )
+                print(f"epoch {epoch}: backbone unfrozen")
+            t0 = time.time()
+            model.train()
+            total_loss, n_batches = 0.0, 0
+            for imgs, target, _ in train_loader:
+                imgs, target = imgs.to(device), target.to(device)
+                optimizer.zero_grad()
+                with torch.amp.autocast(
+                    device_type=device.type, enabled=use_amp
+                ):
+                    loss = criterion(model(imgs), target)
+                if scaler is not None:
+                    scaler.scale(loss).backward()
+                    scaler.step(optimizer)
+                    scaler.update()
+                else:
+                    loss.backward()
+                    optimizer.step()
+                total_loss += loss.item()
+                n_batches += 1
+            scheduler.step()
+
+            labels, preds, _ = _predict_all(model, val_loader, device)
+            acc = accuracy_score(labels, preds)
+            f1 = f1_score(labels, preds, average="macro", zero_division=0)
+            history.append(
+                {"epoch": epoch, "train_loss": total_loss / max(n_batches, 1),
+                 "val_accuracy": acc, "val_macro_f1": f1}
+            )
+            print(
+                f"epoch {epoch:2d} loss {total_loss / max(n_batches, 1):.4f} "
+                f"val acc {acc:.4f} val macro-F1 {f1:.4f} ({time.time() - t0:.0f}s)"
+            )
+            if mlflow is not None:
+                mlflow.log_metrics(
+                    {"train_loss": total_loss / max(n_batches, 1),
+                     "val_accuracy": acc, "val_macro_f1": f1},
+                    step=epoch,
+                )
+            _save_checkpoint(
+                os.path.join(args.checkpoint_dir, "last.pt"),
+                model, optimizer, scheduler, epoch, best_f1, unfrozen, cfg,
+            )
+            if f1 > best_f1:
+                best_f1, best_epoch = f1, epoch
+                patience_left = patience
+                _save_checkpoint(
+                    os.path.join(args.checkpoint_dir, "best.pt"),
+                    model, optimizer, scheduler, epoch, best_f1, unfrozen, cfg,
+                )
+            else:
+                patience_left -= 1
+                if patience_left <= 0:
+                    print(f"early stopping at epoch {epoch}")
+                    break
+    finally:
+        if mlflow is not None:
+            mlflow.end_run()
+
+    # Final validation artifacts from the best checkpoint.
+    best_path = os.path.join(args.checkpoint_dir, "best.pt")
+    ckpt = torch.load(best_path, map_location=device, weights_only=False)
+    model.load_state_dict(ckpt["model_state"])
+    labels, preds, _ = _predict_all(model, val_loader, device)
+    report_path = os.path.join(args.out_dir, "val_classification_report.txt")
+    with open(report_path, "w") as f:
+        f.write(classification_report_text(labels, preds))
+    cm_path = os.path.join(args.out_dir, "val_confusion_matrix.png")
+    confusion_matrix_png(labels, preds, cm_path)
+    if mlflow is not None:
+        import mlflow
+
+        mlflow.set_tracking_uri(args.mlflow_uri)
+        mlflow.set_experiment(
+            cfg["logging"].get("mlflow_experiment", "bjj-position")
+        )
+        with mlflow.start_run(run_name=f"{model_name}-final"):
+            mlflow.log_artifact(report_path)
+            mlflow.log_artifact(cm_path)
+            mlflow.log_artifact(best_path)
+
+    summary = {
+        "model": model_name,
+        "best_epoch": best_epoch,
+        "val_macro_f1": best_f1,
+        "val_accuracy": history[best_epoch - start_epoch]["val_accuracy"]
+        if best_epoch >= start_epoch
+        else None,
+        "history": history,
+        "best_checkpoint": best_path,
+    }
+    with open(os.path.join(args.out_dir, "summary.json"), "w") as f:
+        json.dump(summary, f, indent=2)
+    print(
+        f"BEST val macro-F1 {best_f1:.4f} "
+        f"(acc {summary['val_accuracy']:.4f}) at epoch {best_epoch}"
+    )
+    return summary
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Train a BJJ image classifier")
+    parser.add_argument("--config", required=True)
+    parser.add_argument("--annotations", required=True)
+    parser.add_argument("--images-root", required=True)
+    parser.add_argument("--image-ext", default=".jpg")
+    parser.add_argument("--split-config", default="configs/split.yaml")
+    parser.add_argument("--out-dir", default="runs/image_model")
+    parser.add_argument("--checkpoint-dir", default="runs/image_model/checkpoints")
+    parser.add_argument("--resume", default=None)
+    parser.add_argument("--device", default="auto")
+    parser.add_argument("--no-mlflow", action="store_true")
+    parser.add_argument("--mlflow-uri", default="sqlite:///./mlruns/mlflow.db")
+    args = parser.parse_args()
+    train(args)
+
+
+if __name__ == "__main__":
+    main()

@@ -9,3 +9,7 @@ footage/
 *.mov
 *.pt
 .DS_Store
+phase2/mlruns/
+phase2/runs/
+phase2/data/
+phase2/weights/*.pt

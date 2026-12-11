@@ -1,0 +1,38 @@
+# Train / validation / test split for the BJJ Positions Dataset.
+# Split by CAMERA STREAM, never by frame (see phase2-plan.md §4).
+# Consecutive frames are near-duplicates, so a random frame split would leak.
+# Each session covers only 2-9 classes, so a leave-one-session-out test is
+# useless as the sole test set; splitting by stream keeps all 18 classes in
+# train and test while holding out a whole camera view.
+#
+# Session -> streams:
+#   1: 00, 01, 02 (open/closed guard)
+#   2: 03, 04, 05 (50-50, half guard)
+#   3: 06, 07, 08 (side control, mount)
+#   4: 09, 10     (turtle)
+#   5: 11, 12, 13 (standing, takedowns)
+#   6: 14, 15     (back only)
+#
+# Validation covers only 14 of 18 classes (no turtle, no back) — model
+# selection cannot see those two positions. This is flagged in the report.
+# The split measures viewpoint generalisation, not new-match generalisation.
+
+train:
+  - "00"
+  - "03"
+  - "06"
+  - "09"
+  - "11"
+  - "14"
+validation:
+  - "01"
+  - "04"
+  - "07"
+  - "12"
+test:
+  - "02"
+  - "05"
+  - "08"
+  - "10"
+  - "13"
+  - "15"
