@@ -87,8 +87,21 @@ directly comparable.
 | Model | Val macro-F1 | Val acc | Test macro-F1 | Test acc |
 |---|---|---|---|---|
 | Pose-MLP baseline (CPU) | 0.4941 | 0.6651 | — | — |
-| ResNet18 | _to fill_ | _to fill_ | _to fill_ | _to fill_ |
-| EfficientNet-B0 | _to fill_ | _to fill_ | _to fill_ | _to fill_ |
+| ResNet18 | 0.2732 | 0.3685 | 0.3424 | 0.4754 |
+| EfficientNet-B0 | 0.2455 | 0.3164 | — | — |
+
+Image-model details (Kaggle T4 x2, 2026-12-11): ResNet18 best epoch 3 of
+12, early stop epoch 6; EfficientNet-B0 best epoch 4 of 12, early stop
+epoch 7. Test evaluation ran once, on ResNet18 (the better image model by
+val macro-F1); EfficientNet-B0 was not test-evaluated. ResNet18 test
+6-frame majority vote: macro-F1 **0.3471**, accuracy 0.4837 (7,314
+windows). Both image models stall well below the pose-MLP baseline
+(0.5010 on Kaggle, best epoch 23) — single-frame ground positions (half
+guard, side control, 50-50) are nearly never predicted. Test per-stream
+accuracy varies widely (stream 05: 0.032, stream 10: 0.826): the model is
+strongly view-dependent. Fix direction: longer unfrozen training +
+6-frame vote (see `retrain-v2-plan.md`), then an image+pose hybrid
+(config `train_hybrid_efficientnet_b0.yaml`, already in the repo).
 
 Pose-MLP details (run 2026-12-11, CPU, ~4 min, best epoch 20 of 30,
 early stopping patience 5): val macro-F1 **0.4941**, val accuracy

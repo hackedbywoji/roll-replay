@@ -31,7 +31,9 @@ from torch.utils.data import DataLoader
 from .data import (
     CLASSES,
     BJJDataset,
+    HybridDataset,
     build_transforms,
+    fit_pose_scaler,
     load_annotations,
     load_split,
     split_entries,
@@ -42,9 +44,16 @@ from .utils import get_device
 
 
 def classification_report_text(labels, preds) -> str:
-    """sklearn classification report over the 18 classes."""
+    """sklearn classification report over the 18 classes.
+
+    ``labels`` is passed explicitly: without it sklearn infers the label
+    set from the union of true/predicted labels, and a run whose
+    predictions never cover some class (e.g. turtle/back in val) would
+    crash instead of reporting 0.0 for that class.
+    """
     return classification_report(
-        labels, preds, target_names=CLASSES, digits=4, zero_division=0
+        labels, preds, labels=list(range(len(CLASSES))),
+        target_names=CLASSES, digits=4, zero_division=0
     )
 
 
@@ -121,18 +130,37 @@ def evaluate_checkpoint(checkpoint_path, annotations, images_root, split_name,
     split_entries_list = splits[split_name]
 
     image_size = config.get("data", {}).get("image_size", 224)
-    ds = BJJDataset(
-        split_entries_list,
-        images_root,
-        transform=build_transforms(image_size, train=False),
-        image_ext=image_ext,
-    )
+    is_hybrid = config.get("model", {}).get("name", "").startswith("hybrid_")
+    if is_hybrid:
+        # Recompute the pose scaler from the train split: deterministic, so
+        # it is exactly the scaler used in training.
+        mean, std = fit_pose_scaler(splits["train"])
+        ds = HybridDataset(
+            split_entries_list,
+            images_root,
+            transform=build_transforms(image_size, train=False),
+            image_ext=image_ext,
+            mean=mean,
+            std=std,
+        )
+    else:
+        ds = BJJDataset(
+            split_entries_list,
+            images_root,
+            transform=build_transforms(image_size, train=False),
+            image_ext=image_ext,
+        )
     loader = DataLoader(ds, batch_size=batch_size, shuffle=False, num_workers=2)
     model.eval()
     preds, labels, names = [], [], []
     with torch.no_grad():
-        for imgs, target, image_names in loader:
-            logits = model(imgs.to(device))
+        for batch in loader:
+            if len(batch) == 4:
+                imgs, poses, target, image_names = batch
+                logits = model(imgs.to(device), poses.to(device))
+            else:
+                imgs, target, image_names = batch
+                logits = model(imgs.to(device))
             preds.extend(logits.argmax(dim=1).cpu().tolist())
             labels.extend(target.tolist())
             names.extend(image_names)

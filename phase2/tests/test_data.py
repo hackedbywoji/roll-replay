@@ -9,10 +9,13 @@ import os
 
 import numpy as np
 import torch
+from PIL import Image
+
 from phase2.data import (
     CLASSES,
     NUM_CLASSES,
     BJJDataset,
+    HybridDataset,
     PoseDataset,
     build_transforms,
     class_weights,
@@ -24,7 +27,6 @@ from phase2.data import (
     split_entries,
     stream_of,
 )
-from PIL import Image
 
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
 SAMPLE = os.path.join(FIXTURES, "annotations_sample.json")
@@ -125,3 +127,44 @@ def test_image_dataset_batch_shapes(tmp_path):
     batch = torch.stack(list(imgs))
     assert batch.shape == (4, 3, 224, 224)
     assert all(0 <= int(l) < NUM_CLASSES for l in labels)
+
+
+def test_hybrid_dataset_shapes(tmp_path):
+    entries = load_annotations(SAMPLE)[:16]
+    mean, std = fit_pose_scaler(entries)
+    for e in entries:
+        Image.new("RGB", (320, 240), color=(10, 20, 30)).save(
+            tmp_path / f"{e['image']}.jpg"
+        )
+    ds = HybridDataset(
+        entries,
+        str(tmp_path),
+        transform=build_transforms(224, train=False),
+        mean=mean,
+        std=std,
+    )
+    assert len(ds) == 16
+    img, pose, label, name = ds[0]
+    assert img.shape == (3, 224, 224)
+    assert pose.shape == (102,)
+    assert pose.dtype == torch.float32
+    assert isinstance(label, int) and 0 <= label < NUM_CLASSES
+    assert isinstance(name, str)
+
+
+def test_hybrid_dataset_missing_pose_finite(tmp_path):
+    entries = load_annotations(SAMPLE)
+    one_pose = next(e for e in entries if "pose1" not in e or "pose2" not in e)
+    mean, std = fit_pose_scaler(entries)
+    Image.new("RGB", (320, 240), color=(10, 20, 30)).save(
+        tmp_path / f"{one_pose['image']}.jpg"
+    )
+    ds = HybridDataset(
+        [one_pose], str(tmp_path),
+        transform=build_transforms(224, train=False),
+        mean=mean,
+        std=std,
+    )
+    _img, pose, _label, _name = ds[0]
+    assert pose.shape == (102,)
+    assert torch.isfinite(pose).all()

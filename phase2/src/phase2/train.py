@@ -1,10 +1,11 @@
 """Image-model training (Experiments 1-2, phase2-plan.md §3).
 
-Fine-tunes ResNet18 / EfficientNet-B0 / MobileNetV3-Large on the BJJ
-Positions Dataset: AMP, class-weighted cross-entropy + label smoothing,
-AdamW with a cosine schedule, two-phase training (head only, then full
-unfreeze), early stopping on validation macro-F1, checkpointing every epoch
-(best + last) and --resume support for Colab sessions that die mid-run.
+Fine-tunes ResNet18 / EfficientNet-B0 / MobileNetV3-Large (and the
+hybrid_efficientnet_b0 image+pose model) on the BJJ Positions Dataset:
+AMP, class-weighted cross-entropy + label smoothing, AdamW with a cosine
+schedule, two-phase training (head only, then full unfreeze), early
+stopping on validation macro-F1, checkpointing every epoch (best + last)
+and --resume support for Colab sessions that die mid-run.
 
 Run from phase2/:
     PYTHONPATH=src python -m phase2.train --config configs/train_resnet18.yaml \\
@@ -25,8 +26,10 @@ from torch.utils.data import DataLoader
 
 from .data import (
     BJJDataset,
+    HybridDataset,
     build_transforms,
     class_weights,
+    fit_pose_scaler,
     load_annotations,
     load_split,
     split_entries,
@@ -37,11 +40,18 @@ from .utils import get_device, seed_all
 
 
 def _head_params(model, name):
-    """Split model parameters into (backbone, head) groups."""
+    """Split model parameters into (backbone, head) groups.
+
+    For the hybrid, the head is the pose MLP + classifier; the backbone is
+    the EfficientNet features, so the frozen phase still trains the pose
+    branch and the classifier.
+    """
     if name == "resnet18":
         head = [model.fc]
     elif name == "efficientnet_b0" or name == "mobilenet_v3_large":
         head = [model.classifier]
+    elif name.startswith("hybrid_"):
+        head = [model.pose_branch, model.classifier]
     else:
         raise ValueError(f"unknown model {name!r}")
     head_ids = {id(p) for m in head for p in m.parameters()}
@@ -76,12 +86,27 @@ def _build_optimizer(model, name, cfg, unfrozen: bool):
     )
 
 
+def _forward(model, batch, device):
+    """Route a batch through the model: 4-tuples (image, pose, label, name)
+    go through model(images, poses); 3-tuples (image, label, name) through
+    model(images)."""
+    if len(batch) == 4:
+        imgs, poses, _target, _names = batch
+        return model(imgs.to(device), poses.to(device))
+    imgs, _target, _names = batch
+    return model(imgs.to(device))
+
+
 def _predict_all(model, loader, device):
     model.eval()
     preds, labels, images = [], [], []
     with torch.no_grad():
-        for imgs, target, names in loader:
-            logits = model(imgs.to(device))
+        for batch in loader:
+            logits = _forward(model, batch, device)
+            if len(batch) == 4:
+                _imgs, _poses, target, names = batch
+            else:
+                _imgs, target, names = batch
             preds.extend(logits.argmax(dim=1).cpu().tolist())
             labels.extend(target.tolist())
             images.extend(names)
@@ -89,19 +114,20 @@ def _predict_all(model, loader, device):
 
 
 def _save_checkpoint(path, model, optimizer, scheduler, epoch, best_f1,
-                     unfrozen, config):
-    torch.save(
-        {
-            "model_state": model.state_dict(),
-            "optimizer_state": optimizer.state_dict(),
-            "scheduler_state": scheduler.state_dict() if scheduler else None,
-            "epoch": epoch,
-            "best_macro_f1": best_f1,
-            "unfrozen": unfrozen,
-            "config": config,
-        },
-        path,
-    )
+                     unfrozen, config, scaler=None):
+    ckpt = {
+        "model_state": model.state_dict(),
+        "optimizer_state": optimizer.state_dict(),
+        "scheduler_state": scheduler.state_dict() if scheduler else None,
+        "epoch": epoch,
+        "best_macro_f1": best_f1,
+        "unfrozen": unfrozen,
+        "config": config,
+    }
+    if scaler is not None:
+        mean, std = scaler
+        ckpt["scaler"] = {"mean": mean.tolist(), "std": std.tolist()}
+    torch.save(ckpt, path)
 
 
 def train(args) -> dict:
@@ -124,18 +150,41 @@ def train(args) -> dict:
     )
 
     image_size = cfg["data"].get("image_size", 224)
-    train_ds = BJJDataset(
-        train_entries,
-        args.images_root,
-        transform=build_transforms(image_size, train=True),
-        image_ext=args.image_ext,
-    )
-    val_ds = BJJDataset(
-        val_entries,
-        args.images_root,
-        transform=build_transforms(image_size, train=False),
-        image_ext=args.image_ext,
-    )
+    is_hybrid = model_name.startswith("hybrid_")
+    pose_scaler = None
+    if is_hybrid:
+        # Fit the pose scaler once on the train split; both splits use it.
+        # Deterministic, so evaluation can recompute it the same way.
+        pose_scaler = fit_pose_scaler(train_entries)
+        train_ds = HybridDataset(
+            train_entries,
+            args.images_root,
+            transform=build_transforms(image_size, train=True),
+            image_ext=args.image_ext,
+            mean=pose_scaler[0],
+            std=pose_scaler[1],
+        )
+        val_ds = HybridDataset(
+            val_entries,
+            args.images_root,
+            transform=build_transforms(image_size, train=False),
+            image_ext=args.image_ext,
+            mean=pose_scaler[0],
+            std=pose_scaler[1],
+        )
+    else:
+        train_ds = BJJDataset(
+            train_entries,
+            args.images_root,
+            transform=build_transforms(image_size, train=True),
+            image_ext=args.image_ext,
+        )
+        val_ds = BJJDataset(
+            val_entries,
+            args.images_root,
+            transform=build_transforms(image_size, train=False),
+            image_ext=args.image_ext,
+        )
     train_loader = DataLoader(
         train_ds,
         batch_size=cfg["data"].get("batch_size", 64),
@@ -216,13 +265,14 @@ def train(args) -> dict:
             t0 = time.time()
             model.train()
             total_loss, n_batches = 0.0, 0
-            for imgs, target, _ in train_loader:
-                imgs, target = imgs.to(device), target.to(device)
+            for batch in train_loader:
+                target = batch[2] if len(batch) == 4 else batch[1]
+                target = target.to(device)
                 optimizer.zero_grad()
                 with torch.amp.autocast(
                     device_type=device.type, enabled=use_amp
                 ):
-                    loss = criterion(model(imgs), target)
+                    loss = criterion(_forward(model, batch, device), target)
                 if scaler is not None:
                     scaler.scale(loss).backward()
                     scaler.step(optimizer)
@@ -254,6 +304,7 @@ def train(args) -> dict:
             _save_checkpoint(
                 os.path.join(args.checkpoint_dir, "last.pt"),
                 model, optimizer, scheduler, epoch, best_f1, unfrozen, cfg,
+                scaler=pose_scaler,
             )
             if f1 > best_f1:
                 best_f1, best_epoch = f1, epoch
@@ -261,6 +312,7 @@ def train(args) -> dict:
                 _save_checkpoint(
                     os.path.join(args.checkpoint_dir, "best.pt"),
                     model, optimizer, scheduler, epoch, best_f1, unfrozen, cfg,
+                    scaler=pose_scaler,
                 )
             else:
                 patience_left -= 1

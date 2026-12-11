@@ -204,3 +204,44 @@ class BJJDataset(Dataset):
             if self.transform is not None:
                 img = self.transform(img)
         return img, CLASS_TO_IDX[entry["position"]], entry["image"]
+
+
+class HybridDataset(Dataset):
+    """Image + pose dataset for the hybrid model.
+
+    Returns (image_tensor, pose_tensor, label, name) per item. Image
+    loading/transforms are identical to BJJDataset; pose features reuse
+    pose_features() (missing pose = zero-filled) and are z-scored with the
+    train-split mean/std passed as ``mean``/``std`` (like PoseDataset).
+    """
+
+    def __init__(self, entries, images_root, transform=None, image_ext=".jpg",
+                 mean=None, std=None):
+        self.entries = list(entries)
+        self.images_root = images_root
+        self.transform = transform
+        self.image_ext = image_ext
+        self.mean = mean
+        self.std = std
+
+    def __len__(self):
+        return len(self.entries)
+
+    def __getitem__(self, idx):
+        entry = self.entries[idx]
+        path = os.path.join(
+            self.images_root, f"{entry['image']}{self.image_ext}"
+        )
+        with Image.open(path) as img:
+            img = img.convert("RGB")
+            if self.transform is not None:
+                img = self.transform(img)
+        feats = pose_features(entry)
+        if self.mean is not None and self.std is not None:
+            feats = (feats - self.mean) / self.std
+        return (
+            img,
+            torch.from_numpy(feats),
+            CLASS_TO_IDX[entry["position"]],
+            entry["image"],
+        )

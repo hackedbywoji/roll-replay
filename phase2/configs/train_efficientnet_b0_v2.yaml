@@ -1,0 +1,31 @@
+# EfficientNet-B0 RETRAIN v2 (after the first run stalled ~0.25 macro-F1,
+# see phase2/retrain-v2-plan.md). Same data, same split, same seed — only the
+# training schedule changes, so the comparison is fair.
+# Run: PYTHONPATH=src python -m phase2.train --config configs/train_efficientnet_b0_v2.yaml
+# Then: PYTHONPATH=src python -m phase2.evaluate --config configs/train_efficientnet_b0_v2.yaml
+# (evaluate.py already reports single-frame AND 6-frame majority-vote macro-F1)
+model:
+  name: efficientnet_b0
+  num_classes: 18
+  pretrained: true
+
+data:
+  image_size: 224
+  batch_size: 64
+  num_workers: 2
+  image_ext: ".jpg"
+
+training:
+  epochs: 20               # was 12: more unfrozen training before the cosine schedule ends
+  freeze_epochs: 1         # was 2: unfreeze after 1 epoch (19 unfrozen epochs vs 4 in the ResNet18 run)
+  lr_head: 0.001
+  lr_backbone: 0.0001
+  weight_decay: 0.0001
+  label_smoothing: 0.1
+  patience: 5              # was 3: don't stop early on a noisy val plateau (epoch 5 dipped, epoch 6 recovered)
+  seed: 42
+  class_weighted_loss: true
+  amp: true
+
+logging:
+  mlflow_experiment: "bjj-position-efficientnet-b0-v2"

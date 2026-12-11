@@ -2,10 +2,11 @@
 list and probabilities that sum to 1 (within tolerance)."""
 
 import torch
+from PIL import Image
+
 from phase2.data import CLASSES
 from phase2.infer import predict
 from phase2.model import build_model
-from PIL import Image
 
 
 def test_predict_returns_topk_and_probs_sum_to_one(tmp_path):
