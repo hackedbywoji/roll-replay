@@ -69,7 +69,7 @@ see Known limitations.
 ## Quickstart
 
 ```bash
-git clone https://github.com/hackedbywoji/roll-replay.git
+git clone https://github.com/jowigutierrez/roll-replay.git
 cd roll-replay
 python3 -m venv .venv && source .venv/bin/activate
 

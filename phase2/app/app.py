@@ -1,7 +1,7 @@
 """Hugging Face Spaces demo: BJJ position classifier (Gradio, CPU).
 
 Loads the best checkpoint from weights/best.pt, or from the Hugging Face
-Hub (hackedbywoji/bjj-position-classifier) if no local checkpoint exists.
+Hub (jowigutierrez/bjj-position-classifier) if no local checkpoint exists.
 The checkpoint is resolved lazily on the first prediction, so the app
 starts without weights and reports a clear error in the UI instead of
 serving a random model.
@@ -25,7 +25,7 @@ LOCAL_CHECKPOINT = os.environ.get(
     "BJJ_CHECKPOINT",
     os.path.join(os.path.dirname(__file__), "..", "weights", "best.pt"),
 )
-HF_REPO = "hackedbywoji/bjj-position-classifier"
+HF_REPO = "jowigutierrez/bjj-position-classifier"
 
 
 def resolve_checkpoint() -> str:

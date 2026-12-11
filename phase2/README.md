@@ -116,7 +116,7 @@ docker run -p 7860:7860 bjj-classifier   # Gradio demo on :7860
 ```
 
 The Gradio demo lives in [`app/`](app/) for Hugging Face Spaces
-(`hackedbywoji/bjj-position-classifier`, free CPU tier).
+(`jowigutierrez/bjj-position-classifier`, free CPU tier).
 
 ## How Phase 2 connects to Roll Replay
 

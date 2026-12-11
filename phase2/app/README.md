@@ -18,7 +18,7 @@ PyTorch classifier (EfficientNet-B0) trained on the
 
 Upload a frame of two athletes sparring; the model predicts the position.
 Accuracy is reported on a held-out camera view in the
-[roll-replay repo](https://github.com/hackedbywoji/roll-replay) — this is
+[roll-replay repo](https://github.com/jowigutierrez/roll-replay) — this is
 viewpoint generalisation, not a new match.
 
 Trained weights are published under CC BY-NC-SA 4.0 (inherited from the
