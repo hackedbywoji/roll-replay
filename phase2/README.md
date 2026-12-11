@@ -4,6 +4,10 @@ A PyTorch image classifier that recognises the position two athletes are in
 (18 classes) from a single frame. It is the second half of Roll Replay:
 Phase 1 tracks the athletes, Phase 2 names what they are doing.
 
+**Scope:** supervised learning by classification · object identification ·
+tracking · activity recognition and understanding — the ACM index terms of
+the paper behind the dataset.
+
 Full training plan (dataset, split, models, evaluation): [`../phase2-plan.md`](../phase2-plan.md)
 
 ## Dataset
