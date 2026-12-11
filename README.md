@@ -24,10 +24,10 @@ a per-second timeline of their positions.
 
 | | Fighter A (white gi) | Fighter B (grey gi) |
 | --- | --- | --- |
-| Time visible | 25.0 s of 26.1 s | 17.1 s of 26.1 s |
-| Distance covered | 2,316 px | 1,278 px |
-| Avg. speed | 92.8 px/s | 74.8 px/s |
-| Zone | 91% centre | 90% centre |
+| Time visible | 25.8 s of 26.1 s | 16.5 s of 26.1 s |
+| Distance covered | 1,916 px | 772 px |
+| Avg. speed | 74.3 px/s | 47.0 px/s |
+| Zone | 85% centre | 89% centre |
 
 Full output for this clip: [`examples/stats_8611714.json`](examples/stats_8611714.json)
 (783 frames, 29.97 fps, 1280×720 output).
@@ -41,8 +41,8 @@ and [8611520](https://www.pexels.com/video/men-grappling-each-other-8611520/).
 
 | Stage | Tool | What it does |
 | --- | --- | --- |
-| Detection | YOLO11 (`yolo11n.pt`) | Finds every person in each frame |
-| Tracking | ByteTrack | Keeps each athlete's identity stable frame to frame |
+| Detection | YOLO11 (`yolo11s.pt`) | Finds every person in each frame |
+| Tracking | Ultralytics Tracker (with ReID) | Keeps each athlete's identity stable frame to frame, re-finding them after brief occlusions |
 | Stabilisation | Two-pass selection + smoothing | Keeps only the two longest-lived tracks, smooths the feet point, drops tracker fragments |
 | Rendering | OpenCV | Boxes, trails, HUD and the annotated video |
 | Stats | JSON timeline | Positions at 10 Hz, distance, speed and zone shares |
@@ -52,9 +52,17 @@ person and the tracker spawns new identities. Pass 1 records everything;
 pass 2 renders only the two track IDs seen in the most frames, so the labels
 stay stable (Fighter A / Fighter B) for the whole clip.
 
-The tracker config lives in [`trackers/bytetrack_grappling.yaml`](trackers/bytetrack_grappling.yaml):
-a longer `track_buffer` (90 frames) so tracks survive occlusions, and a
-higher `new_track_thresh` (0.4) so weak detections don't spawn new identities.
+The tracker config lives in [`trackers/ultralytics_tracker.yaml`](trackers/ultralytics_tracker.yaml)
+(Ultralytics' own tracker, copied into the repo for reproducibility): a high
+`new_track_thresh` (0.55) so weak detections don't spawn new identities, and
+built-in ReID so an athlete is re-found after a brief occlusion instead of
+being renamed. A tuned ByteTrack config is kept as an alternative in
+[`trackers/bytetrack_grappling.yaml`](trackers/bytetrack_grappling.yaml).
+
+Tested on three clips from the same session: average coverage 72.8% of
+athlete-frames, zero tracker fragments across all three. The hardest clip
+(8611644, near-constant entanglement) still only reaches ~52% coverage —
+see Known limitations.
 
 ## Quickstart
 
@@ -94,9 +102,12 @@ roll-replay/
 ├── src/
 │   └── track.py                  # detection + tracking + rendering + stats
 ├── trackers/
+│   ├── ultralytics_tracker.yaml # default tracker (ReID, stable identities)
 │   └── bytetrack_grappling.yaml # ByteTrack tuned for entangled athletes
 ├── examples/
-│   └── stats_8611714.json       # example output for the demo clip
+│   ├── stats_8611714.json       # example output for the demo clip
+│   ├── stats_8611644.json       # hardest clip (near-constant entanglement)
+│   └── stats_8611520.json       # cleanest separation
 ├── requirements.txt
 ├── LICENSE
 └── README.md

@@ -48,9 +48,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output", required=True, help="Annotated output video (mp4).")
     parser.add_argument("--stats", default=None, help="Where to write the stats JSON.")
     parser.add_argument("--trail-map", default=None, help="Where to write the trail-map PNG.")
-    parser.add_argument("--model", default="yolo11n.pt", help="YOLO weights (default: yolo11n.pt).")
-    parser.add_argument("--tracker", default="trackers/bytetrack_grappling.yaml",
-                        help="ByteTrack config (default: trackers/bytetrack_grappling.yaml).")
+    parser.add_argument("--model", default="yolo11s.pt", help="YOLO weights (default: yolo11s.pt).")
+    parser.add_argument("--tracker", default="trackers/ultralytics_tracker.yaml",
+                        help="Tracker config (default: trackers/ultralytics_tracker.yaml).")
     parser.add_argument("--conf", type=float, default=0.3, help="Detection confidence threshold.")
     parser.add_argument("--imgsz", type=int, default=640, help="Inference image size.")
     parser.add_argument("--width", type=int, default=1280, help="Output video width.")
@@ -147,6 +147,7 @@ def main() -> None:
     trails: dict[int, list] = defaultdict(list)
     last_point: dict[int, tuple[float, float]] = {}
     distance_px: dict[int, float] = defaultdict(float)
+    seen_so_far: dict[int, int] = defaultdict(int)
     zone_frames: dict[int, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     timeline: list[dict] = []
 
@@ -167,6 +168,7 @@ def main() -> None:
                 continue
             smoothed = smooth(raw_history[track_id])
             visible[track_id] = smoothed
+            seen_so_far[track_id] += 1
             zone_frames[track_id][zone_name(smoothed[0], args.width)] += 1
             if track_id in last_point:
                 distance_px[track_id] += math.dist(last_point[track_id], smoothed)
@@ -192,9 +194,9 @@ def main() -> None:
             )
             cv2.circle(frame, (int(smoothed[0]), int(smoothed[1])), 5, colour, -1)
 
-        # HUD panel: distance covered so far, per fighter.
+        # HUD panel: distance covered so far, per fighter (live counts).
         lines = [
-            f"{labels[tid]}: {distance_px[tid]:.0f} px  |  {frames_seen[tid] / fps:.1f} s"
+            f"{labels[tid]}: {distance_px[tid]:.0f} px  |  {seen_so_far[tid] / fps:.1f} s"
             for tid in labels
         ]
         if lines:
