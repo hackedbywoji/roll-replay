@@ -1,0 +1,48 @@
+# Hybrid EfficientNet-B0 + pose-MLP RETRAIN v3 (towards macro-F1 0.70).
+# Same data, same by-stream split, same seed 42, same 18 classes — only the
+# training recipe changes, so the comparison with v1 (0.3466 best val
+# macro-F1, epoch 2, then overfitting down to ~0.22) is fair.
+# What changes vs v1 (see phase2/retrain-v3-plan.md):
+#   - focal loss (gamma 2.0) instead of plain weighted CE, for the hard
+#     classes (half guard, side control, 50-50: F1 ~0.02-0.10 so far);
+#     label_smoothing MUST stay 0.0 on the focal path (see train.py).
+#   - anti-memorisation: pose dropout 0.3 -> 0.5, head dropout 0.0 -> 0.5,
+#     weight decay 1e-4 -> 5e-4, backbone LR 1e-4 -> 2e-5, freeze 1 -> 2.
+#   - relative pose features ON: 102 -> 153 pose numbers (displacement +
+#     distance between the two athletes per keypoint).
+# Run: PYTHONPATH=src python -m phase2.train --config configs/train_hybrid_efficientnet_b0_v3.yaml
+# Then, once, if best val macro-F1 beats v1's 0.3466:
+#   PYTHONPATH=src python -m phase2.evaluate --checkpoint <best.pt> --split test
+# (evaluate.py already reports single-frame AND 6-frame majority-vote macro-F1)
+model:
+  name: hybrid_efficientnet_b0
+  pose_hidden: 128
+  pose_dropout: 0.5
+  head_dropout: 0.5
+  num_classes: 18
+  pretrained: true
+
+data:
+  image_size: 224
+  batch_size: 64
+  num_workers: 2
+  image_ext: ".jpg"  # confirmed in the first Colab session with `unzip -l`
+  relative_pose_features: true
+
+training:
+  epochs: 20
+  freeze_epochs: 2          # was 1: longer head-only phase before unfreezing
+  lr_head: 0.001
+  lr_backbone: 0.00002       # was 0.0001: slower backbone updates, less memorisation
+  weight_decay: 0.0005       # was 0.0001: stronger regularisation
+  label_smoothing: 0.0       # MUST be 0.0 while focal loss is enabled (see train.py)
+  patience: 5               # early stopping on validation macro-F1
+  seed: 42
+  class_weighted_loss: true # inverse-frequency weights; also used as focal alpha
+  focal_loss:
+    enabled: true
+    gamma: 2.0
+  amp: true                 # mixed precision on the T4
+
+logging:
+  mlflow_experiment: "bjj-position-hybrid-efficientnet-b0-v3"

@@ -22,6 +22,7 @@ import torch
 import yaml
 from sklearn.metrics import accuracy_score, f1_score
 from torch import nn
+from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
 from .data import (
@@ -32,6 +33,7 @@ from .data import (
     fit_pose_scaler,
     load_annotations,
     load_split,
+    pose_dim,
     split_entries,
 )
 from .evaluate import classification_report_text, confusion_matrix_png
@@ -58,6 +60,38 @@ def _head_params(model, name):
     backbone = [p for p in model.parameters() if id(p) not in head_ids]
     head_params = [p for m in head for p in m.parameters()]
     return backbone, head_params
+
+
+class FocalLoss(nn.Module):
+    """Focal loss (Lin et al., 2017) for the hard classes.
+
+    Cross-entropy with per-class alpha weights and a ``(1 - p_t)^gamma``
+    down-weighting of well-classified examples, so the loss is dominated
+    by the examples the model gets wrong — the half guards, side controls
+    and 50-50s that image models almost never predict (F1 ~0.02-0.10 in
+    the ResNet18/EfficientNet runs). With ``gamma=0`` it reduces to
+    weighted cross-entropy (up to the mean). ``alpha`` reuses the same
+    inverse-frequency weights as the weighted CE path.
+
+    Label smoothing is NOT applied on the focal path: smoothing and the
+    focal term pull in opposite directions on easy examples. A config
+    that enables focal loss must set ``label_smoothing: 0.0`` (the v3
+    config does).
+    """
+
+    def __init__(self, alpha=None, gamma: float = 2.0):
+        super().__init__()
+        self.alpha = alpha  # tensor (num_classes,) or None
+        self.gamma = gamma
+
+    def forward(self, logits, target):
+        logp = F.log_softmax(logits, dim=1)
+        target_logp = logp.gather(1, target.unsqueeze(1)).squeeze(1)
+        p_t = target_logp.exp()
+        loss = -((1.0 - p_t) ** self.gamma) * target_logp
+        if self.alpha is not None:
+            loss = loss * self.alpha.to(loss.device)[target]
+        return loss.mean()
 
 
 def _freeze(model, name, freeze: bool):
@@ -146,16 +180,18 @@ def train(args) -> dict:
     train_entries, val_entries = splits["train"], splits["validation"]
     print(
         f"train={len(train_entries)} val={len(val_entries)} "
-        f"test={len(splits['test'])} (test untouched)"
+        f"test={len(splits.get('test', []))} (test untouched)"
     )
 
     image_size = cfg["data"].get("image_size", 224)
     is_hybrid = model_name.startswith("hybrid_")
+    relative_pose = bool(cfg["data"].get("relative_pose_features", False))
     pose_scaler = None
     if is_hybrid:
         # Fit the pose scaler once on the train split; both splits use it.
         # Deterministic, so evaluation can recompute it the same way.
-        pose_scaler = fit_pose_scaler(train_entries)
+        # With relative_pose the scaler is fit on the 153-dim features.
+        pose_scaler = fit_pose_scaler(train_entries, relative_pose=relative_pose)
         train_ds = HybridDataset(
             train_entries,
             args.images_root,
@@ -163,6 +199,7 @@ def train(args) -> dict:
             image_ext=args.image_ext,
             mean=pose_scaler[0],
             std=pose_scaler[1],
+            relative_pose=relative_pose,
         )
         val_ds = HybridDataset(
             val_entries,
@@ -171,6 +208,7 @@ def train(args) -> dict:
             image_ext=args.image_ext,
             mean=pose_scaler[0],
             std=pose_scaler[1],
+            relative_pose=relative_pose,
         )
     else:
         train_ds = BJJDataset(
@@ -202,12 +240,31 @@ def train(args) -> dict:
         model_name,
         num_classes=cfg["model"].get("num_classes", 18),
         pretrained=cfg["model"].get("pretrained", True),
+        pose_hidden=cfg["model"].get("pose_hidden", 128),
+        pose_dim=pose_dim(relative_pose) if is_hybrid else 102,
+        pose_dropout=cfg["model"].get("pose_dropout", 0.3),
+        head_dropout=cfg["model"].get("head_dropout", 0.0),
     ).to(device)
     weights = class_weights(train_entries).to(device)
-    criterion = nn.CrossEntropyLoss(
-        weight=weights if cfg["training"].get("class_weighted_loss", True) else None,
-        label_smoothing=cfg["training"].get("label_smoothing", 0.1),
-    )
+    focal_cfg = cfg["training"].get("focal_loss", {}) or {}
+    if focal_cfg.get("enabled", False):
+        criterion = FocalLoss(
+            alpha=weights
+            if cfg["training"].get("class_weighted_loss", True)
+            else None,
+            gamma=focal_cfg.get("gamma", 2.0),
+        )
+        print(
+            f"loss: focal (gamma={focal_cfg.get('gamma', 2.0)}, "
+            "class-weighted alpha, no label smoothing)"
+        )
+    else:
+        criterion = nn.CrossEntropyLoss(
+            weight=weights
+            if cfg["training"].get("class_weighted_loss", True)
+            else None,
+            label_smoothing=cfg["training"].get("label_smoothing", 0.1),
+        )
 
     epochs = cfg["training"]["epochs"]
     freeze_epochs = cfg["training"].get("freeze_epochs", 0)
@@ -246,7 +303,13 @@ def train(args) -> dict:
         for section, values in cfg.items():
             if isinstance(values, dict):
                 for k, v in values.items():
-                    flat[f"{section}.{k}"] = v
+                    # nested dicts (e.g. training.focal_loss) are not valid
+                    # MLflow params; store them JSON-encoded instead.
+                    flat[f"{section}.{k}"] = (
+                        json.dumps(v, sort_keys=True)
+                        if isinstance(v, dict)
+                        else v
+                    )
             else:
                 flat[section] = values
         mlflow.log_params(flat)

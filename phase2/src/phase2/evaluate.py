@@ -133,8 +133,12 @@ def evaluate_checkpoint(checkpoint_path, annotations, images_root, split_name,
     is_hybrid = config.get("model", {}).get("name", "").startswith("hybrid_")
     if is_hybrid:
         # Recompute the pose scaler from the train split: deterministic, so
-        # it is exactly the scaler used in training.
-        mean, std = fit_pose_scaler(splits["train"])
+        # it is exactly the scaler used in training. The relative-pose flag
+        # must match the training config (recorded in the checkpoint).
+        relative_pose = bool(
+            config.get("data", {}).get("relative_pose_features", False)
+        )
+        mean, std = fit_pose_scaler(splits["train"], relative_pose=relative_pose)
         ds = HybridDataset(
             split_entries_list,
             images_root,
@@ -142,6 +146,7 @@ def evaluate_checkpoint(checkpoint_path, annotations, images_root, split_name,
             image_ext=image_ext,
             mean=mean,
             std=std,
+            relative_pose=relative_pose,
         )
     else:
         ds = BJJDataset(

@@ -47,6 +47,14 @@ CLASS_TO_IDX = {name: i for i, name in enumerate(CLASSES)}
 NUM_CLASSES = len(CLASSES)
 NUM_KEYPOINTS = 17
 POSE_DIM = 2 * NUM_KEYPOINTS * 3  # two athletes x 17 keypoints x [x, y, c]
+# Relative-geometry features (v3, opt-in): per keypoint, the displacement
+# between the two athletes (dx, dy) plus its length -> 17 x 3 = 51 numbers.
+REL_POSE_DIM = 3 * NUM_KEYPOINTS
+
+
+def pose_dim(relative_pose: bool = False) -> int:
+    """Pose-feature length: 102 base numbers, 153 with relative geometry."""
+    return POSE_DIM + (REL_POSE_DIM if relative_pose else 0)
 
 IMAGENET_MEAN = [0.485, 0.456, 0.406]
 IMAGENET_STD = [0.229, 0.224, 0.225]
@@ -95,10 +103,12 @@ def classes_in(entries: list) -> set:
     return {entry["position"] for entry in entries}
 
 
-def pose_features(entry: dict) -> np.ndarray:
+def pose_features(entry: dict, relative_pose: bool = False) -> np.ndarray:
     """102 pose numbers: pose1 then pose2, each 17 keypoints x [x, y, c].
 
-    A missing pose (key absent) is zero-filled.
+    A missing pose (key absent) is zero-filled. With ``relative_pose``,
+    51 extra numbers are appended (see ``relative_pose_features``) for
+    a 153-dim vector; with the flag off the format is unchanged.
     """
     feats = np.zeros(POSE_DIM, dtype=np.float32)
     for athlete in range(2):
@@ -107,12 +117,37 @@ def pose_features(entry: dict) -> np.ndarray:
             continue
         arr = np.asarray(pose, dtype=np.float32).reshape(-1)
         feats[athlete * NUM_KEYPOINTS * 3 : (athlete + 1) * NUM_KEYPOINTS * 3] = arr
+    if relative_pose:
+        feats = np.concatenate([feats, relative_pose_features(entry)])
     return feats
 
 
-def fit_pose_scaler(train_entries: list) -> tuple:
+def relative_pose_features(entry: dict) -> np.ndarray:
+    """51 relative-geometry numbers between the two athletes' poses.
+
+    Per keypoint (17): dx = x1 - x2, dy = y1 - y2, dist = hypot(dx, dy).
+    The displacement tells the model how the two bodies sit relative to
+    each other — the signal that separates half guard from side control
+    from 50-50, which look alike in pixels. Zero-filled when either pose
+    is missing (same convention as ``pose_features``).
+    """
+    feats = np.zeros(REL_POSE_DIM, dtype=np.float32)
+    pose1 = entry.get("pose1")
+    pose2 = entry.get("pose2")
+    if pose1 is None or pose2 is None:
+        return feats
+    p1 = np.asarray(pose1, dtype=np.float32).reshape(NUM_KEYPOINTS, 3)
+    p2 = np.asarray(pose2, dtype=np.float32).reshape(NUM_KEYPOINTS, 3)
+    d = p1[:, :2] - p2[:, :2]
+    dist = np.sqrt((d**2).sum(axis=1, keepdims=True))
+    return np.concatenate([d, dist], axis=1).reshape(-1).astype(np.float32)
+
+
+def fit_pose_scaler(train_entries: list, relative_pose: bool = False) -> tuple:
     """Mean/std of the pose features on the training split (for z-scoring)."""
-    feats = np.stack([pose_features(e) for e in train_entries])
+    feats = np.stack(
+        [pose_features(e, relative_pose=relative_pose) for e in train_entries]
+    )
     mean = feats.mean(axis=0)
     std = feats.std(axis=0)
     std[std == 0] = 1.0  # constant features (e.g. always-missing keypoints)
@@ -213,16 +248,20 @@ class HybridDataset(Dataset):
     loading/transforms are identical to BJJDataset; pose features reuse
     pose_features() (missing pose = zero-filled) and are z-scored with the
     train-split mean/std passed as ``mean``/``std`` (like PoseDataset).
+    With ``relative_pose=True`` the pose vector is 153-dim (102 base +
+    51 relative-geometry numbers); the scaler must then be fit with the
+    same flag (see ``fit_pose_scaler``).
     """
 
     def __init__(self, entries, images_root, transform=None, image_ext=".jpg",
-                 mean=None, std=None):
+                 mean=None, std=None, relative_pose=False):
         self.entries = list(entries)
         self.images_root = images_root
         self.transform = transform
         self.image_ext = image_ext
         self.mean = mean
         self.std = std
+        self.relative_pose = relative_pose
 
     def __len__(self):
         return len(self.entries)
@@ -236,7 +275,7 @@ class HybridDataset(Dataset):
             img = img.convert("RGB")
             if self.transform is not None:
                 img = self.transform(img)
-        feats = pose_features(entry)
+        feats = pose_features(entry, relative_pose=self.relative_pose)
         if self.mean is not None and self.std is not None:
             feats = (feats - self.mean) / self.std
         return (
