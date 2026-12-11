@@ -4,7 +4,6 @@ returns (batch, 18). Weights are NOT downloaded (pretrained=False)."""
 import pytest
 import torch
 import torch.nn.functional as F
-
 from phase2.data import NUM_CLASSES
 from phase2.model import build_model
 from phase2.pose_baseline import PoseMLP

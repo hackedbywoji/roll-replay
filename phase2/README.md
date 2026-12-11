@@ -77,35 +77,71 @@ file store without an opt-out):
 `python -m phase2.train --config configs/train_efficientnet_b0.yaml --seed 42`
 is re-runnable from its config alone.
 
+Ensemble evaluation (no training — averages the softmax probabilities of
+already-trained checkpoints, see `configs/ensemble_v1_v2_v3.yaml`):
+
+```bash
+PYTHONPATH=src python -m phase2.ensemble --config configs/ensemble_v1_v2_v3.yaml \
+  --annotations /path/to/annotations.json --images-root /path/to/images \
+  --split validation --out-dir runs/ensemble_v1_v2_v3
+```
+
+Val first; test once, only if the val ensemble macro-F1 beats the best
+single model's val macro-F1.
+
 ## Results
 
 Primary metric: **macro-F1** on the test split (18 classes, imbalanced).
 The paper's honest single-view reference is **78.7%** (two poses, one
 view); our classifier uses raw pixels, not poses, so the numbers are not
-directly comparable.
+directly comparable. Every number below is on the by-stream split, i.e.
+**viewpoint generalisation** (validation/test are cameras the model never
+trained on), not new-match generalisation. Target set 2026-12-11:
+macro-F1 **0.70**; the best model on test so far is V2 at 0.4034.
 
 | Model | Val macro-F1 | Val acc | Test macro-F1 | Test acc |
 |---|---|---|---|---|
 | Pose-MLP baseline (CPU) | 0.4941 | 0.6651 | — | — |
 | ResNet18 | 0.2732 | 0.3685 | 0.3424 | 0.4754 |
-| EfficientNet-B0 | 0.2455 | 0.3164 | — | — |
+| EfficientNet-B0 (v1) | 0.2455 | 0.3164 | — | — |
+| EfficientNet-B0 (v2) | 0.2861 | 0.3395 | 0.4034 | 0.5187 |
+| Hybrid EfficientNet-B0 + pose (v1) | 0.3466 | 0.4249 | 0.3845 | 0.4639 |
+| Hybrid v3 (focal + relative pose) | 0.3460 | 0.4656 | — | — |
+| Ensemble V2 + hybrid v1 + hybrid v3 | pending | pending | — | — |
 
 Image-model details (Kaggle T4 x2, 2026-12-11): ResNet18 best epoch 3 of
-12, early stop epoch 6; EfficientNet-B0 best epoch 4 of 12, early stop
-epoch 7. Test evaluation ran once, on ResNet18 (the better image model by
-val macro-F1); EfficientNet-B0 was not test-evaluated. ResNet18 test
-6-frame majority vote: macro-F1 **0.3471**, accuracy 0.4837 (7,314
-windows). Both image models stall well below the pose-MLP baseline
-(0.5010 on Kaggle, best epoch 23) — single-frame ground positions (half
-guard, side control, 50-50) are nearly never predicted. Test per-stream
-accuracy varies widely (stream 05: 0.032, stream 10: 0.826): the model is
-strongly view-dependent. Fix direction: longer unfrozen training +
-6-frame vote (see `retrain-v2-plan.md`), then an image+pose hybrid
-(config `train_hybrid_efficientnet_b0.yaml`, already in the repo).
+12, early stop epoch 6; EfficientNet-B0 v1 best epoch 4 of 12, early stop
+epoch 7; V2 (20 epochs, freeze 1, patience 5) best epoch 2 of 20, early
+stop epoch 7. Each model's test evaluation ran once, on its own best
+checkpoint. 6-frame majority vote on test: ResNet18 macro-F1 **0.3471**
+(acc 0.4837), V2 **0.4067** (acc 0.5257). Test per-stream accuracy varies
+widely (V2: stream 05: 0.069, stream 10: 0.945): the models are strongly
+view-dependent.
+
+Hybrid details (Kaggle T4 x2, 2026-12-11): the v1 hybrid (image +
+102-dim pose, same schedule as V2) peaked at epoch 2 (val macro-F1
+0.3466) and memorised after that (down to 0.1716 by epoch 7); on test it
+scores 0.3845 / 0.4639 (vote 0.3906 / 0.4747) — better val than V2 but
+worse test, i.e. it overfits the validation viewpoints. Per-class val
+(best checkpoint): open_guard2 0.867, open_guard1 0.769, standing 0.767;
+side control almost never predicted (F1 0.071–0.080, recall ~0.04). The
+v3 hybrid (focal loss gamma 2.0, dropout 0.5, lr_backbone 2e-5, freeze 2,
+153-dim relative pose features — see `retrain-v3-plan.md`) peaked at
+epoch 5 (val macro-F1 0.3460, only 0.0006 below v1), early stop epoch 10;
+it was NOT test-evaluated (condition: beat v1's 0.3466 on val). Focal
+loss helped its targets — 5050_guard 0.703 (v1: 0.530), side control
+0.177/0.146 (v1: 0.080/0.071) — but destroyed takedowns (0.081/0.025 vs
+v1 0.303/0.144) and mount2 (0.333 vs 0.548). The two hybrids have
+complementary per-class strengths, so the next step is an ensemble, not
+another retrain: `configs/ensemble_v1_v2_v3.yaml` averages the softmax
+probabilities of V2 + hybrid v1 + hybrid v3 (equal weights) with
+`phase2/ensemble.py`. Val first; test once, only if the val ensemble
+beats 0.3466.
 
 Pose-MLP details (run 2026-12-11, CPU, ~4 min, best epoch 20 of 30,
 early stopping patience 5): val macro-F1 **0.4941**, val accuracy
-**0.6651** on 30,131 held-out-view frames. Per-class report in
+**0.6651** on 30,131 held-out-view frames. On Kaggle the same baseline
+reached 0.5010 (best epoch 23). Per-class report in
 `runs/pose_baseline/val_classification_report.txt` (not committed).
 Strongest classes: standing F1 0.859, 5050_guard 0.831, open_guard 0.83;
 weakest: takedown2 0.380, half_guard1 0.413, side_control2 0.426.

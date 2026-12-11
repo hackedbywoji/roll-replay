@@ -9,8 +9,6 @@ import os
 
 import numpy as np
 import torch
-from PIL import Image
-
 from phase2.data import (
     CLASSES,
     NUM_CLASSES,
@@ -30,6 +28,7 @@ from phase2.data import (
     split_entries,
     stream_of,
 )
+from PIL import Image
 
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
 SAMPLE = os.path.join(FIXTURES, "annotations_sample.json")

@@ -1,0 +1,21 @@
+# Ensemble of the three best checkpoints so far (towards macro-F1 0.70).
+# No retraining: average the softmax probabilities of V2 (image-only,
+# still the best model on test: macro-F1 0.4034), the v1 hybrid (best val
+# 0.3466) and the v3 hybrid (best val 0.3460). The three have complementary
+# per-class strengths — v3's focal loss fixed 5050_guard and side control
+# but destroyed takedowns, which v1 still gets right.
+# Paths are the Kaggle session locations (best.pt of each finished run).
+# Equal weights to start; tune only if the val ensemble beats 0.3466.
+# Run val first:
+#   PYTHONPATH=src python -m phase2.ensemble --config configs/ensemble_v1_v2_v3.yaml \
+#     --annotations /content/annotations.json --images-root /content/data/images \
+#     --split validation --out-dir runs/ensemble_v1_v2_v3
+# Test ONCE, only if the val ensemble macro-F1 beats the v1 hybrid's 0.3466:
+#   ... same command with --split test
+members:
+  - checkpoint: /content/drive/MyDrive/roll-replay-phase2/efficientnet_b0_v2/checkpoints/best.pt
+    weight: 1.0
+  - checkpoint: /content/drive/MyDrive/roll-replay-phase2/hybrid_efficientnet_b0/checkpoints/best.pt
+    weight: 1.0
+  - checkpoint: /content/drive/MyDrive/roll-replay-phase2/hybrid_efficientnet_b0_v3/checkpoints/best.pt
+    weight: 1.0
