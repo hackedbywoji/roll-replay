@@ -16,6 +16,8 @@ the model under your control. No wearables, no multi-camera rig, no cloud.
 
 ![Roll Replay demo — two grapplers tracked with trails on the mat](assets/image.gif)
 
+<video src="assets/linkedin_split.mp4" controls width="100%"></video>
+
 ## Demo
 
 Input: 26 seconds of BJJ training, two athletes on a mat, one fixed camera.
