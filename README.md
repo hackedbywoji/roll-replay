@@ -2,7 +2,7 @@
 
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
 [![YOLO11](https://img.shields.io/badge/YOLO-11-00FFFF.svg)](https://docs.ultralytics.com/)
-[![ByteTrack](https://img.shields.io/badge/tracker-ByteTrack-orange.svg)](https://github.com/ifzhang/ByteTrack)
+[![Ultralytics Tracker](https://img.shields.io/badge/tracker-Ultralytics_Tracker-orange.svg)](https://docs.ultralytics.com/modes/track/)
 [![OpenCV](https://img.shields.io/badge/OpenCV-4.10-green.svg)](https://opencv.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
