@@ -10,8 +10,9 @@ Weights come from the Hugging Face model repo ``BJJ_HF_REPO`` (default
 commit in production), or from a local ``phase2/release/`` folder.
 
 Deploy on Streamlit Community Cloud with main file
-``phase2/streamlit/streamlit_app.py``; this folder's ``requirements.txt``
-and ``packages.txt`` are used. Run locally from the repo root with
+``phase2/streamlit/streamlit_app.py``. Community Cloud uses this folder's
+``requirements.txt`` (the entrypoint folder wins over the repo root), but
+reads ``packages.txt`` (apt packages) **only from the repo root**. Run locally from the repo root with
 ``streamlit run phase2/streamlit/streamlit_app.py``.
 """
 

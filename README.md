@@ -1,5 +1,6 @@
 # Roll Replay: a BJJ position classifier
 
+[![Open in Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://jll4tzgqzhopr3dram9s5l.streamlit.app/)
 [![PyTorch](https://img.shields.io/badge/PyTorch-EE4C2C.svg?logo=pytorch&logoColor=white)](https://pytorch.org/)
 [![Test macro-F1](https://img.shields.io/badge/test_macro--F1-0.7691-brightgreen.svg)](phase2/final-pipeline.md)
 [![Hugging Face model](https://img.shields.io/badge/%F0%9F%A4%97_weights-bjj--position--classifier-yellow.svg)](https://huggingface.co/jowigutierrez/bjj-position-classifier)
@@ -7,6 +8,10 @@
 [![Data: Ljubljana BJJ Positions](https://img.shields.io/badge/data-Ljubljana_BJJ_Positions_(CC_BY--NC--SA)-lightgrey.svg)](https://vicos.si/resources/jiujitsu/)
 [![Code: MIT](https://img.shields.io/badge/code-MIT-yellow.svg)](LICENSE)
 
+> **Try it: [live demo](https://jll4tzgqzhopr3dram9s5l.streamlit.app/)** (Streamlit, free CPU tier: it analyses
+> 10 s of your video in about 3 minutes; outside the dataset, labels are
+> unvalidated).
+>
 > **I trained a model that names the position two grapplers are in,
 > frame by frame: guard, mount, side control, back, turtle, takedown and
 > more (18 classes).** Both of its networks were trained in PyTorch. On
@@ -24,7 +29,6 @@
 > Code, training and evaluation: **[`phase2/`](phase2/README.md)** ·
 > Weights: **[Hugging Face](https://huggingface.co/jowigutierrez/bjj-position-classifier)** ·
 > Spec: [`phase2/final-pipeline.md`](phase2/final-pipeline.md)
-<!-- DEMO: add "> **Try it:** [live demo](URL) (Streamlit, CPU, ~10 s of video per run)" as the first line of this quote once deployed -->
 
 | Test set, 18 classes | Macro-F1 |
 |---|---|
@@ -196,7 +200,7 @@ but that has not been tested.
 ```
 roll-replay/
 ├── phase2/                       # position classifier: training, eval, clip pipeline
-│   └── streamlit/                # Streamlit demo app (not deployed yet)
+│   └── streamlit/                # Streamlit demo app (live, see the top)
 ├── src/
 │   └── track.py                  # Phase 1: detection + tracking + rendering + stats
 ├── trackers/
@@ -207,6 +211,7 @@ roll-replay/
 │   ├── stats_8611644.json       # hardest clip (near-constant entanglement)
 │   └── stats_8611520.json       # cleanest separation
 ├── requirements.txt
+├── packages.txt                  # apt packages for the Streamlit demo (Cloud reads it from the repo root only)
 ├── LICENSE
 └── README.md
 ```
