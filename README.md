@@ -15,8 +15,9 @@
 > **I trained a model that names the position two grapplers are in,
 > frame by frame: guard, mount, side control, back, turtle, takedown and
 > more (18 classes).** Both of its networks were trained in PyTorch. On
-> held-out camera views of the Ljubljana BJJ Positions dataset it scores
-> **test macro-F1 0.7691** (accuracy 0.8244, n = 43,901 frames, one run
+> camera views held out from training (other cameras of the same sparring
+> sessions in the Ljubljana BJJ Positions dataset, not new matches or
+> athletes) it scores **test macro-F1 0.7691** (accuracy 0.8244, n = 43,901 frames, one run
 > with frozen settings).
 >
 > **The data is not mine.** Training and test data is the
@@ -232,9 +233,11 @@ roll-replay/
 
 ## Roadmap
 
-- [x] Position classifier (guard / mount / back / side control) trained on the
+- [x] Position classifier trained on the
   [Ljubljana BJJ Positions dataset](https://vicos.si/resources/jiujitsu/)
-  (120k labelled images, 10 positions): [`phase2/`](phase2/README.md)
+  (120k labelled images): 10 positions, 18 classes. Eight positions are
+  split by which athlete is on top (e.g. `mount1` / `mount2`); standing and
+  50/50 guard are not. [`phase2/`](phase2/README.md)
 - [ ] Validate positions on footage outside the Ljubljana dataset
 - [ ] Top / bottom timeline: who is on top, and for how long
 - [ ] Real-world units via mat homography

@@ -26,7 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PHASE2 = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(PHASE2, "src"))
 
-from phase2.clip_inference import run_clip
+from phase2.clip_inference import prepare_window, run_clip
 
 HF_REPO = os.environ.get("BJJ_HF_REPO", "jowigutierrez/bjj-position-classifier")
 HF_REVISION = os.environ.get("BJJ_HF_REVISION") or None
@@ -65,33 +65,62 @@ def main():
     st.title("Roll Replay: BJJ position timeline from a video")
     st.caption(NOTICE)
 
+    st.info(f"Only **{MAX_SECONDS:.0f} seconds** are analysed (free CPU tier). "
+            "Longer videos are trimmed automatically: pick the start time below. "
+            f"Analysing {MAX_SECONDS:.0f} s takes a few minutes.")
     up = st.file_uploader("Video (mp4 / mov)", type=["mp4", "mov", "m4v"])
     start = st.number_input("Start time (s)", min_value=0.0, value=0.0, step=1.0)
-    st.write(f"The {MAX_SECONDS:.0f} s from the start time are analysed on CPU; "
-             "this takes a few minutes.")
     run = st.button("Analyse", type="primary", disabled=up is None)
     if up is None or not run:
         return
 
     work = tempfile.mkdtemp(prefix="rollreplay_st_")
-    src = os.path.join(work, os.path.basename(up.name) or "input.mp4")
+    src = os.path.join(work, "upload" + (os.path.splitext(up.name)[1].lower() or ".mp4"))
     with open(src, "wb") as fh:
         fh.write(up.getbuffer())
+
+    # Cut the analysed window first: a long / 4K / HEVC / variable-frame-rate
+    # phone video otherwise makes every stage decode and hold full-size frames.
+    try:
+        with st.spinner(f"Cutting {MAX_SECONDS:.0f} s from your video…"):
+            win = prepare_window(src, os.path.join(work, "window.mp4"),
+                                 start_s=float(start), max_s=MAX_SECONDS)
+    except ValueError as exc:
+        st.error(f"Cannot analyse this video: {exc}.")
+        return
+    except Exception as exc:  # noqa: BLE001 - ffmpeg failure or timeout, shown in the UI
+        st.error(f"Could not read this video: {exc}")
+        return
+    span = f"{win['start_s']:.1f}–{win['end_s']:.1f} s"
+    if win["trimmed"]:
+        st.warning(f"Your video is {win['source_duration_s']:.1f} s long. "
+                   f"Only {span} is analysed; the rest is ignored. "
+                   "Change the start time to analyse another part.")
+    else:
+        st.write(f"Analysing {span} of your {win['source_duration_s']:.1f} s video.")
+    if win["reencoded"]:
+        clip, clip_start = win["path"], 0.0
+    else:  # no ffmpeg: run_clip's own window on the original file
+        clip, clip_start = src, float(start)
+
     try:
         rel = release_paths()
     except Exception as exc:  # noqa: BLE001 - network or missing repo, shown in the UI
         st.error(f"Could not get the model weights from {HF_REPO}: {exc}")
         return
 
-    status = st.status("Running the pipeline…", expanded=False)
+    status = st.status("Running the pipeline (stage 1 of 5)…", expanded=True)
     lines = []
 
     def log(*a):
-        lines.append(" ".join(str(x) for x in a))
-        status.write(lines[-1])
+        line = " ".join(str(x) for x in a)
+        lines.append(line)
+        if line.startswith("stage "):
+            status.update(label=f"Running the pipeline ({line.split(':')[0]})…")
+            status.write(line)
 
     try:
-        result = run_clip(src, os.path.join(work, "out"), start_s=float(start),
+        result = run_clip(clip, os.path.join(work, "out"), start_s=clip_start,
                           duration_s=MAX_SECONDS, pose_checkpoint=rel["pose"],
                           crop_checkpoint=rel["crop"],
                           transitions=rel["transitions"], log=log)

@@ -290,8 +290,8 @@ caveats in the UI:
   Cloud (free tier). It analyses 10 s of video on CPU and downloads the
   weights from the
   [Hugging Face model repo](https://huggingface.co/jowigutierrez/bjj-position-classifier).
-  Tested end to end locally on 2 CPU cores (about 2–3 minutes per run);
-  **not deployed yet**. Run it with
+  Live at [jll4tzgqzhopr3dram9s5l.streamlit.app](https://jll4tzgqzhopr3dram9s5l.streamlit.app/) (about 3 minutes per
+  run on the free CPU tier). Run it locally with
   `streamlit run phase2/streamlit/streamlit_app.py` from the repo root.
 - [`app/`](app/): a Gradio app (video upload, optional clicks on the two
   athletes, at most 30 s on CPU), used by the Docker image below.
