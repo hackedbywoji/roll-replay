@@ -59,7 +59,7 @@ def parse_args() -> argparse.Namespace:
 
 def feet_point(box: np.ndarray) -> tuple[float, float]:
     """Bottom-centre of a bounding box: where the athlete stands on the mat."""
-    x1, y1, x2, y2 = box
+    x1, _y1, x2, y2 = box
     return (float((x1 + x2) / 2), float(y2))
 
 
@@ -79,6 +79,23 @@ def smooth(points: deque) -> tuple[float, float]:
     return (sum(xs) / len(xs), sum(ys) / len(ys))
 
 
+def select_athletes(
+    frames_seen: dict[int, int], first_seen: dict[int, int]
+) -> tuple[list[int], dict[int, str], list[int]]:
+    """Pick the two athletes from pass-1 track statistics.
+
+    The two track IDs seen in the most frames are the athletes (ties: the
+    one seen first). Labels follow first appearance: the athlete seen
+    first is Fighter A. Every other ID is a fragment or a bystander.
+    Returns (athletes, {track_id: label}, fragments).
+    """
+    ranked = sorted(frames_seen, key=lambda tid: (-frames_seen[tid], first_seen[tid]))
+    athletes = ranked[:2]
+    labels = {tid: f"Fighter {chr(65 + i)}" for i, tid in
+              enumerate(sorted(athletes, key=lambda tid: first_seen[tid]))}
+    return athletes, labels, ranked[2:]
+
+
 def main() -> None:
     args = parse_args()
 
@@ -92,6 +109,9 @@ def main() -> None:
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     in_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     in_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    if in_w <= 0 or in_h <= 0:
+        cap.release()
+        raise SystemExit(f"Could not read the frame size of {args.input}")
     out_h = int(args.width * in_h / in_w)
 
     # ---- Pass 1: detect + track, record everything -----------------------
@@ -127,11 +147,7 @@ def main() -> None:
     total_frames = frame_idx
 
     # The two athletes are the two track IDs seen in the most frames.
-    ranked = sorted(frames_seen, key=lambda tid: (-frames_seen[tid], first_seen[tid]))
-    athletes = ranked[:2]
-    labels = {tid: f"Fighter {chr(65 + i)}" for i, tid in
-              enumerate(sorted(athletes, key=lambda tid: first_seen[tid]))}
-    fragments = [tid for tid in ranked[2:]]
+    athletes, labels, fragments = select_athletes(frames_seen, first_seen)
 
     # ---- Pass 2: render only the two athletes ----------------------------
     cap = cv2.VideoCapture(args.input)
@@ -142,6 +158,9 @@ def main() -> None:
         fps,
         (args.width, out_h),
     )
+    if not writer.isOpened():
+        cap.release()
+        raise SystemExit(f"Could not open the output video for writing: {args.output}")
 
     raw_history: dict[int, deque] = defaultdict(lambda: deque(maxlen=TRAIL_LEN))
     trails: dict[int, list] = defaultdict(list)

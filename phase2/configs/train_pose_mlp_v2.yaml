@@ -1,0 +1,47 @@
+# Pose-MLP v2 (v4 plan, step 1): view-normalised poses + pose-space
+# augmentation. Pose-only, no images, trains on CPU in minutes.
+# Features (data.normalized_pose_features): poses centred on the mean of
+# the confident keypoints (c >= 0.3) and divided by the median torso
+# length (floored at 0.1 x the joint-box diagonal), 102 pose numbers +
+# 51 relative (dx, dy, dist) + 2 presence flags + 20 joint angles = 175.
+# Selection / early stopping on val macro_f1_present (14 classes).
+# Gate for step 2: val macro_f1_present >= 0.58.
+# Run from phase2/:
+#   PYTHONPATH=src python -m phase2.pose_v2 \
+#       --config configs/train_pose_mlp_v2.yaml \
+#       --annotations /path/to/annotations.json --out-dir runs/pose_mlp_v2
+model:
+  name: pose_mlp_v2
+  hidden: [512, 512, 256]   # LayerNorm + GELU + dropout after each
+  dropout: 0.3
+  num_classes: 18
+
+data:
+  angles: true              # 8 joint angles + torso direction per athlete
+  batch_size: 512
+  num_workers: 0            # augmentation is cheap NumPy; >0 uses per-worker RNG seeds
+  augment:                  # train only (data.augment_pose)
+    swap_p: 0.5             # swap athletes, label X1 <-> X2
+    flip_p: 0.5             # x -> -x with COCO left/right swap
+    rotation_deg: 25.0
+    scale_range: [0.8, 1.2]
+    x_scale_range: [0.6, 1.4]   # anisotropic x: other camera azimuth
+    shear: 0.2
+    jitter_sigma: 0.03      # torso units
+    keypoint_dropout: 0.10
+    athlete_drop_p: 0.15    # drop a whole athlete (detector failure)
+
+training:
+  epochs: 60
+  lr: 0.001                 # AdamW
+  weight_decay: 0.0001
+  scheduler: cosine         # CosineAnnealingLR, T_max = epochs
+  label_smoothing: 0.1
+  class_weighted_loss: true # inverse frequency on swap-symmetrised counts
+  focal_loss:
+    enabled: false          # no focal (it sank takedown1/2 in v3)
+  patience: 15              # early stopping on val macro_f1_present
+  seed: 42
+
+logging:
+  mlflow_experiment: "bjj-position-pose-mlp-v2"

@@ -107,7 +107,7 @@ macro-F1 **0.70**; the best model on test so far is V2 at 0.4034.
 | EfficientNet-B0 (v2) | 0.2861 | 0.3395 | 0.4034 | 0.5187 |
 | Hybrid EfficientNet-B0 + pose (v1) | 0.3466 | 0.4249 | 0.3845 | 0.4639 |
 | Hybrid v3 (focal + relative pose) | 0.3460 | 0.4656 | — | — |
-| Ensemble V2 + hybrid v1 + hybrid v3 | pending | pending | — | — |
+| Ensemble V2 + hybrid v1 + hybrid v3 | 0.3447 (vote 0.3473) | — | — | — |
 
 Image-model details (Kaggle T4 x2, 2026-12-11): ResNet18 best epoch 3 of
 12, early stop epoch 6; EfficientNet-B0 v1 best epoch 4 of 12, early stop
@@ -149,6 +149,58 @@ Validation covers only 14 of 18 classes (no turtle, no back), so the
 macro-F1 is over 14 classes. For reference, the paper's pose classifier
 scores 78.7% accuracy single-view with both poses — our raw-coordinate MLP
 is a floor, not the target; the image models must beat it.
+
+### v4: corrected metric and normalised pose (2026-12-11)
+
+**Metric correction.** The val macro-F1 in the table above is sklearn's
+default macro average. It averages over the *union* of the true and the
+predicted labels. Validation contains only 14 classes (no turtle, no
+back), so every prediction that falls into those absent classes adds a 0
+to the average, and the denominator changes from model to model. From v4
+on, the official selection metric is **`macro_f1_present`**: the mean F1
+over the 14 classes present in val. It is reported next to
+`macro_f1_all18` (fixed 18-class denominator) and `sink_rate` (the share
+of predictions in classes absent from the split). The 0.70 target is
+defined on val `macro_f1_present`. The legacy numbers above are kept
+unchanged for comparability. See `claude-review-v3.md`, which is in
+Spanish.
+
+| Model | Val macro-F1 (legacy) | Val `macro_f1_present` (14 classes) | Val acc | Val sink rate |
+|---|---|---|---|---|
+| Hybrid EfficientNet-B0 + pose (v1) | 0.3466 | 0.4457 | 0.4249 | — |
+| Ensemble V2 + hybrid v1 + hybrid v3 | 0.3447 (vote 0.3473) | 0.4431 | — | — |
+| **Pose-MLP v2** (v4 step 1, CPU) | — | **0.7548** | 0.7772 | 0.054 |
+| Temporal pose TCN (v4 step 2, CPU) | — | **0.7708** (HMM smoothing: 0.8028) | 0.7981 | 0.030 |
+
+The ensemble is below the v1 hybrid on val, so it adds nothing.
+
+**Pose-MLP v2** (`configs/train_pose_mlp_v2.yaml`, `python -m phase2.pose_v2`)
+is pose-only and needs no images; best epoch 48 of 60.
+- **Features:** keypoints with c ≥ 0.3, centred on both athletes and
+  scaled by the median torso length, floored at 0.1 × the joint-box
+  diagonal. Presence flags for each athlete, relative geometry and joint
+  angles.
+- **Augmentation (train only):** athlete swap with X1↔X2 labels, COCO
+  flip, view affine, jitter, keypoint dropout and athlete dropout.
+- **Model and training:** 175 → 512 → 512 → 256 → 18 with LayerNorm,
+  GELU and dropout 0.3. Weighted CE with label smoothing 0.1, AdamW,
+  cosine schedule.
+
+Val `macro_f1_all18` is 0.5871.
+
+**Temporal pose TCN** (`configs/train_pose_temporal.yaml`,
+`python -m phase2.pose_temporal`; best epoch 20 of 30): a 16-frame window
+of the same features, within one stream and segment, predicting the centre
+frame. Without post-processing it scores 0.7708. With post-processing
+chosen on val among 3 variants, it scores 0.7879 (15-frame moving
+average) and 0.8028 (HMM-Viterbi with train transitions). The takedowns
+gain the most.
+
+Caveats: a single seed; val has 1–6
+episodes per class; test has not been evaluated yet (it will be, once, at
+the end of v4). Steps 2–4 (temporal pose model, cropped-image branch,
+late fusion) are documented in `claude-v4-step01.md` and
+`claude-full-project.md`, both in Spanish.
 
 ## Inference and demo
 

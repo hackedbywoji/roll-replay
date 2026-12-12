@@ -1,0 +1,43 @@
+# Cropped-image branch (v4 plan, step 3). GPU (Kaggle); not run locally.
+# Square crop around both athletes (union of the keypoint boxes with
+# c >= 0.3, +20% margin; whole frame padded to a square without pose), so
+# most of the scene/camera shortcut behind the back/turtle sink is gone.
+# Augmentation: no RandAugment, ColorJitter(0.2, 0.2, saturation 0.0) to
+# keep the gi colour (X1/X2 identity, B12), RandomResizedCrop(0.85-1),
+# flip, rotation 10. BatchNorm statistics frozen (B11).
+# Gate: val sink_rate < 10% (> 30%: the branch must not enter the fusion).
+# Check B12 (image size per stream, keypoints inside the image) first.
+# Run:
+#   PYTHONPATH=src python -m phase2.train --config configs/train_crop_efficientnet_b0.yaml \
+#     --annotations /kaggle/input/.../annotations.json --images-root /kaggle/input/.../images \
+#     --out-dir runs/crop_efficientnet_b0 --checkpoint-dir runs/crop_efficientnet_b0/checkpoints
+model:
+  name: efficientnet_b0
+  num_classes: 18
+  pretrained: true
+
+data:
+  image_size: 224
+  batch_size: 64
+  num_workers: 2
+  image_ext: ".jpg"
+  crop: true
+  crop_margin: 0.2
+
+training:
+  epochs: 8                 # 6-8 max
+  freeze_epochs: 1          # head only first, then backbone at lr_backbone
+  lr_head: 0.001
+  lr_backbone: 0.0001
+  weight_decay: 0.0001
+  label_smoothing: 0.1
+  patience: 3               # early stopping on val macro_f1_present
+  seed: 42
+  class_weighted_loss: true
+  focal_loss:
+    enabled: false          # no focal (v3 lesson)
+  freeze_bn: true
+  amp: true
+
+logging:
+  mlflow_experiment: "bjj-position-crop-efficientnet-b0"

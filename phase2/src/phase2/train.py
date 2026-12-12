@@ -20,14 +20,17 @@ import time
 
 import torch
 import yaml
-from sklearn.metrics import accuracy_score, f1_score
+from sklearn.metrics import accuracy_score
 from torch import nn
 from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
 from .data import (
+    CROP_MARGIN,
     BJJDataset,
+    CropDataset,
     HybridDataset,
+    build_crop_transforms,
     build_transforms,
     class_weights,
     fit_pose_scaler,
@@ -36,7 +39,13 @@ from .data import (
     pose_dim,
     split_entries,
 )
-from .evaluate import classification_report_text, confusion_matrix_png
+from .evaluate import (
+    classification_report_text,
+    confusion_matrix_png,
+    legacy_macro_f1,
+    macro_f1_metrics,
+    rounded_metrics,
+)
 from .model import build_model
 from .utils import get_device, seed_all
 
@@ -94,6 +103,19 @@ class FocalLoss(nn.Module):
         return loss.mean()
 
 
+def _set_batchnorm_eval(model) -> None:
+    """Put every BatchNorm layer in eval mode (running statistics frozen).
+
+    B11: with ``model.train()`` the BN statistics keep adapting to the six
+    train cameras even while the backbone is frozen. Called after
+    ``model.train()`` when ``training.freeze_bn`` is on; the affine BN
+    parameters still train with the backbone.
+    """
+    for m in model.modules():
+        if isinstance(m, nn.modules.batchnorm._BatchNorm):
+            m.eval()
+
+
 def _freeze(model, name, freeze: bool):
     """Freeze/unfreeze the backbone; the head always trains."""
     backbone, _ = _head_params(model, name)
@@ -147,14 +169,23 @@ def _predict_all(model, loader, device):
     return labels, preds, images
 
 
+# The metric early stopping selects on (recorded in every checkpoint so a
+# resume can tell whether ``best_macro_f1`` is comparable).
+SELECTION_METRIC = "macro_f1_present"
+
+
 def _save_checkpoint(path, model, optimizer, scheduler, epoch, best_f1,
-                     unfrozen, config, scaler=None):
+                     unfrozen, config, scaler=None, best_epoch=None,
+                     patience_left=None):
     ckpt = {
         "model_state": model.state_dict(),
         "optimizer_state": optimizer.state_dict(),
         "scheduler_state": scheduler.state_dict() if scheduler else None,
         "epoch": epoch,
         "best_macro_f1": best_f1,
+        "best_epoch": best_epoch,
+        "patience_left": patience_left,
+        "selection_metric": SELECTION_METRIC,
         "unfrozen": unfrozen,
         "config": config,
     }
@@ -162,6 +193,31 @@ def _save_checkpoint(path, model, optimizer, scheduler, epoch, best_f1,
         mean, std = scaler
         ckpt["scaler"] = {"mean": mean.tolist(), "std": std.tolist()}
     torch.save(ckpt, path)
+
+
+def _resume_best(checkpoint_dir, resume_ckpt) -> tuple:
+    """(best_f1, best_epoch) for a resumed run.
+
+    Read from ``best.pt`` when it exists: ``last.pt`` is the usual resume
+    point and its own ``epoch`` is the last epoch, not the best one.
+    Falls back to the values recorded in the resume checkpoint.
+    """
+    best_path = os.path.join(checkpoint_dir, "best.pt")
+    if os.path.exists(best_path):
+        best = torch.load(best_path, map_location="cpu", weights_only=False)
+        src = best
+        best_epoch = best.get("epoch", -1)
+    else:
+        src = resume_ckpt
+        best_epoch = resume_ckpt.get("best_epoch")
+        if best_epoch is None:
+            best_epoch = -1
+    if src.get("selection_metric") != SELECTION_METRIC:
+        print(
+            "warning: resumed best_macro_f1 was selected on the legacy "
+            f"union macro-F1, not {SELECTION_METRIC}; it is a lower bound"
+        )
+    return src.get("best_macro_f1", -1.0), best_epoch
 
 
 def train(args) -> dict:
@@ -186,8 +242,27 @@ def train(args) -> dict:
     image_size = cfg["data"].get("image_size", 224)
     is_hybrid = model_name.startswith("hybrid_")
     relative_pose = bool(cfg["data"].get("relative_pose_features", False))
+    use_crop = bool(cfg["data"].get("crop", False))
+    if use_crop and is_hybrid:
+        raise ValueError("data.crop is for image-only models (v4 step 3)")
     pose_scaler = None
-    if is_hybrid:
+    if use_crop:
+        margin = cfg["data"].get("crop_margin", CROP_MARGIN)
+        train_ds = CropDataset(
+            train_entries,
+            args.images_root,
+            transform=build_crop_transforms(image_size, train=True),
+            image_ext=args.image_ext,
+            margin=margin,
+        )
+        val_ds = CropDataset(
+            val_entries,
+            args.images_root,
+            transform=build_crop_transforms(image_size, train=False),
+            image_ext=args.image_ext,
+            margin=margin,
+        )
+    elif is_hybrid:
         # Fit the pose scaler once on the train split; both splits use it.
         # Deterministic, so evaluation can recompute it the same way.
         # With relative_pose the scaler is fit on the 153-dim features.
@@ -269,28 +344,41 @@ def train(args) -> dict:
     epochs = cfg["training"]["epochs"]
     freeze_epochs = cfg["training"].get("freeze_epochs", 0)
     patience = cfg["training"].get("patience", 3)
+    freeze_bn = bool(cfg["training"].get("freeze_bn", False))
 
     start_epoch, best_f1, best_epoch = 1, -1.0, -1
+    patience_left = patience
     unfrozen = freeze_epochs == 0
+    resume_ckpt = None
+    if args.resume:
+        resume_ckpt = torch.load(
+            args.resume, map_location=device, weights_only=False
+        )
+        # The optimizer must have the same parameter groups as the saved
+        # one: 2 groups (backbone + head) once unfrozen, 1 (head) before.
+        unfrozen = resume_ckpt.get("unfrozen", unfrozen)
     _freeze(model, model_name, freeze=not unfrozen)
     optimizer = _build_optimizer(model, model_name, cfg, unfrozen)
+    # T_max is overwritten by the scheduler state on resume.
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
         optimizer, T_max=epochs
     )
     scaler = torch.amp.GradScaler("cuda") if use_amp else None
 
-    if args.resume:
-        ckpt = torch.load(args.resume, map_location=device, weights_only=False)
-        model.load_state_dict(ckpt["model_state"])
-        optimizer.load_state_dict(ckpt["optimizer_state"])
-        if ckpt.get("scheduler_state"):
-            scheduler.load_state_dict(ckpt["scheduler_state"])
-        start_epoch = ckpt["epoch"] + 1
-        best_f1 = ckpt["best_macro_f1"]
-        best_epoch = ckpt["epoch"]
-        unfrozen = ckpt.get("unfrozen", unfrozen)
-        _freeze(model, model_name, freeze=not unfrozen)
-        print(f"resumed from {args.resume} at epoch {start_epoch}")
+    if resume_ckpt is not None:
+        model.load_state_dict(resume_ckpt["model_state"])
+        optimizer.load_state_dict(resume_ckpt["optimizer_state"])
+        if resume_ckpt.get("scheduler_state"):
+            scheduler.load_state_dict(resume_ckpt["scheduler_state"])
+        start_epoch = resume_ckpt["epoch"] + 1
+        best_f1, best_epoch = _resume_best(args.checkpoint_dir, resume_ckpt)
+        saved_patience = resume_ckpt.get("patience_left")
+        patience_left = patience if saved_patience is None else saved_patience
+        print(
+            f"resumed from {args.resume} at epoch {start_epoch} "
+            f"(best {best_f1:.4f} at epoch {best_epoch}, "
+            f"patience left {patience_left})"
+        )
 
     mlflow = None
     if not args.no_mlflow:
@@ -327,6 +415,8 @@ def train(args) -> dict:
                 print(f"epoch {epoch}: backbone unfrozen")
             t0 = time.time()
             model.train()
+            if freeze_bn:
+                _set_batchnorm_eval(model)
             total_loss, n_batches = 0.0, 0
             for batch in train_loader:
                 target = batch[2] if len(batch) == 4 else batch[1]
@@ -349,39 +439,56 @@ def train(args) -> dict:
 
             labels, preds, _ = _predict_all(model, val_loader, device)
             acc = accuracy_score(labels, preds)
-            f1 = f1_score(labels, preds, average="macro", zero_division=0)
+            m = macro_f1_metrics(labels, preds)
+            # Early stopping / checkpoint selection on macro_f1_present.
+            f1 = m["macro_f1_present"]
+            legacy_f1 = legacy_macro_f1(labels, preds)
+            train_loss = total_loss / max(n_batches, 1)
             history.append(
-                {"epoch": epoch, "train_loss": total_loss / max(n_batches, 1),
-                 "val_accuracy": acc, "val_macro_f1": f1}
+                {"epoch": epoch, "train_loss": train_loss,
+                 "val_accuracy": acc,
+                 "val_macro_f1_present": f1,
+                 "val_macro_f1_all18": m["macro_f1_all18"],
+                 "val_sink_rate": m["sink_rate"],
+                 "val_macro_f1": legacy_f1}
             )
             print(
-                f"epoch {epoch:2d} loss {total_loss / max(n_batches, 1):.4f} "
-                f"val acc {acc:.4f} val macro-F1 {f1:.4f} ({time.time() - t0:.0f}s)"
+                f"epoch {epoch:2d} loss {train_loss:.4f} val acc {acc:.4f} "
+                f"macro-F1 present {f1:.4f} all18 {m['macro_f1_all18']:.4f} "
+                f"sink {m['sink_rate']:.3f} ({time.time() - t0:.0f}s)"
             )
             if mlflow is not None:
                 mlflow.log_metrics(
-                    {"train_loss": total_loss / max(n_batches, 1),
-                     "val_accuracy": acc, "val_macro_f1": f1},
+                    {"train_loss": train_loss,
+                     "val_accuracy": acc,
+                     "val_macro_f1_present": f1,
+                     "val_macro_f1_all18": m["macro_f1_all18"],
+                     "val_sink_rate": m["sink_rate"],
+                     "val_macro_f1": legacy_f1},
                     step=epoch,
                 )
+            improved = f1 > best_f1
+            if improved:
+                best_f1, best_epoch = f1, epoch
+                patience_left = patience
+            else:
+                patience_left -= 1
             _save_checkpoint(
                 os.path.join(args.checkpoint_dir, "last.pt"),
                 model, optimizer, scheduler, epoch, best_f1, unfrozen, cfg,
-                scaler=pose_scaler,
+                scaler=pose_scaler, best_epoch=best_epoch,
+                patience_left=patience_left,
             )
-            if f1 > best_f1:
-                best_f1, best_epoch = f1, epoch
-                patience_left = patience
+            if improved:
                 _save_checkpoint(
                     os.path.join(args.checkpoint_dir, "best.pt"),
                     model, optimizer, scheduler, epoch, best_f1, unfrozen, cfg,
-                    scaler=pose_scaler,
+                    scaler=pose_scaler, best_epoch=best_epoch,
+                    patience_left=patience_left,
                 )
-            else:
-                patience_left -= 1
-                if patience_left <= 0:
-                    print(f"early stopping at epoch {epoch}")
-                    break
+            elif patience_left <= 0:
+                print(f"early stopping at epoch {epoch}")
+                break
     finally:
         if mlflow is not None:
             mlflow.end_run()
@@ -391,6 +498,7 @@ def train(args) -> dict:
     ckpt = torch.load(best_path, map_location=device, weights_only=False)
     model.load_state_dict(ckpt["model_state"])
     labels, preds, _ = _predict_all(model, val_loader, device)
+    best_val_metrics = rounded_metrics(labels, preds)
     report_path = os.path.join(args.out_dir, "val_classification_report.txt")
     with open(report_path, "w") as f:
         f.write(classification_report_text(labels, preds))
@@ -411,7 +519,9 @@ def train(args) -> dict:
     summary = {
         "model": model_name,
         "best_epoch": best_epoch,
-        "val_macro_f1": best_f1,
+        "selection_metric": SELECTION_METRIC,
+        "val_macro_f1_present": best_f1,
+        "val_metrics_best": best_val_metrics,
         "val_accuracy": history[best_epoch - start_epoch]["val_accuracy"]
         if best_epoch >= start_epoch
         else None,
@@ -420,9 +530,15 @@ def train(args) -> dict:
     }
     with open(os.path.join(args.out_dir, "summary.json"), "w") as f:
         json.dump(summary, f, indent=2)
+    acc_txt = (
+        f"{summary['val_accuracy']:.4f}"
+        if summary["val_accuracy"] is not None else "n/a"
+    )
     print(
-        f"BEST val macro-F1 {best_f1:.4f} "
-        f"(acc {summary['val_accuracy']:.4f}) at epoch {best_epoch}"
+        f"BEST val macro-F1 present {best_f1:.4f} "
+        f"(all18 {best_val_metrics['macro_f1_all18']:.4f}, "
+        f"sink {best_val_metrics['sink_rate']:.3f}, acc {acc_txt}) "
+        f"at epoch {best_epoch}"
     )
     return summary
 

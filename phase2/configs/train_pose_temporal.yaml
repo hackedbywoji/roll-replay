@@ -1,0 +1,52 @@
+# Temporal pose model (v4 plan, step 2): TCN over 16-frame windows of the
+# step-1 pose v2 features, predicting the centre frame. Pose-only, CPU.
+# Windows stay inside one stream and one segment (a frame gap > max_gap
+# starts a new one); edge frames are repeated so every frame gets exactly
+# one prediction (per-frame metrics comparable with step 1).
+# Swap/flip/affine are drawn once per window; jitter, keypoint and athlete
+# dropout per frame. Selection / early stopping on val macro_f1_present
+# (raw per-frame predictions); smoothing variants are reported next to it.
+# Run from phase2/:
+#   PYTHONPATH=src python -m phase2.pose_temporal \
+#       --config configs/train_pose_temporal.yaml \
+#       --annotations /path/to/annotations.json --out-dir runs/pose_temporal
+model:
+  name: pose_tcn            # or pose_bigru (hidden: 128)
+  channels: 128
+  kernel: 3
+  dilations: [1, 2, 4]      # receptive field 15 frames (offsets -7..+7 of the centre)
+  dropout: 0.3
+  num_classes: 18
+
+data:
+  window: 16
+  max_gap: 5
+  angles: true
+  batch_size: 256
+  train_stride: 2           # every 2nd train frame is a window centre per epoch (random offset)
+  smooth_windows: [9, 15]   # moving-average post-processing reported on val
+  augment:                  # same parameters as step 1 (data.augment_pose)
+    swap_p: 0.5
+    flip_p: 0.5
+    rotation_deg: 25.0
+    scale_range: [0.8, 1.2]
+    x_scale_range: [0.6, 1.4]
+    shear: 0.2
+    jitter_sigma: 0.03
+    keypoint_dropout: 0.10
+    athlete_drop_p: 0.15
+
+training:
+  epochs: 30
+  lr: 0.001                 # AdamW
+  weight_decay: 0.0001
+  scheduler: cosine
+  label_smoothing: 0.1
+  class_weighted_loss: true # swap-symmetrised inverse frequency
+  focal_loss:
+    enabled: false
+  patience: 10
+  seed: 42
+
+logging:
+  mlflow_experiment: "bjj-position-pose-temporal"

@@ -1,0 +1,16 @@
+# Late fusion (v4 plan, step 4): temporal pose model (step 2) + cropped-image
+# model (step 3). No joint training: log p = w log p_pose + (1 - w) log p_img,
+# one weight w tuned on validation only, then frozen for the single test run.
+# Only fuse the crop branch if its val sink_rate passed the step-3 gate.
+# 1) Search w on val (prints the grid, saves validation_weight_search.json):
+#   PYTHONPATH=src python -m phase2.ensemble --config configs/fusion_pose_crop.yaml \
+#     --annotations .../annotations.json --images-root .../images \
+#     --split validation --search-weight --out-dir runs/fusion_pose_crop
+# 2) Write the best w into the weights below (w, 1 - w) and run test ONCE:
+#   ... same command with --split test (no --search-weight)
+fusion: log_linear
+members:
+  - checkpoint: runs/pose_temporal/best.pt       # step 2 (pose_tcn / pose_bigru)
+    weight: 0.5                                   # w (set from the val search)
+  - checkpoint: runs/crop_efficientnet_b0/checkpoints/best.pt  # step 3
+    weight: 0.5                                   # 1 - w

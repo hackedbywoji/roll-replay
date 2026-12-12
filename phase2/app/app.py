@@ -58,6 +58,8 @@ def classify(image):
     """Return top-3 labels and a bar chart of all 18 class probabilities."""
     from phase2.data import CLASSES
 
+    if image is None:
+        raise gr.Error("Upload a frame first.")
     try:
         checkpoint = get_checkpoint()
     except RuntimeError as exc:

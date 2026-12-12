@@ -17,7 +17,7 @@ import os
 import time
 
 import torch
-from sklearn.metrics import accuracy_score, f1_score
+from sklearn.metrics import accuracy_score
 from torch import nn
 from torch.utils.data import DataLoader
 
@@ -31,6 +31,7 @@ from .data import (
     load_split,
     split_entries,
 )
+from .evaluate import legacy_macro_f1, macro_f1_metrics
 from .utils import get_device, seed_all
 
 
@@ -143,20 +144,28 @@ def train_pose_baseline(args) -> dict:
 
             labels, preds = _predict(model, val_loader, device)
             acc = accuracy_score(labels, preds)
-            f1 = f1_score(labels, preds, average="macro", zero_division=0)
-            history.append(
-                {"epoch": epoch, "train_loss": total_loss / max(n_batches, 1),
-                 "val_accuracy": acc, "val_macro_f1": f1}
-            )
+            m = macro_f1_metrics(labels, preds)
+            # Early stopping / selection on macro_f1_present (v4 step 0).
+            f1 = m["macro_f1_present"]
+            row = {
+                "epoch": epoch, "train_loss": total_loss / max(n_batches, 1),
+                "val_accuracy": acc,
+                "val_macro_f1_present": f1,
+                "val_macro_f1_all18": m["macro_f1_all18"],
+                "val_sink_rate": m["sink_rate"],
+                # legacy union-of-labels macro-F1 (v1-v3 comparable)
+                "val_macro_f1": legacy_macro_f1(labels, preds),
+            }
+            history.append(row)
             print(
-                f"epoch {epoch:2d} loss {total_loss / max(n_batches, 1):.4f} "
-                f"val acc {acc:.4f} val macro-F1 {f1:.4f} ({time.time() - t0:.0f}s)"
+                f"epoch {epoch:2d} loss {row['train_loss']:.4f} "
+                f"val acc {acc:.4f} macro-F1 present {f1:.4f} "
+                f"all18 {m['macro_f1_all18']:.4f} sink {m['sink_rate']:.3f} "
+                f"({time.time() - t0:.0f}s)"
             )
             if mlflow is not None:
                 mlflow.log_metrics(
-                    {"train_loss": total_loss / max(n_batches, 1),
-                     "val_accuracy": acc, "val_macro_f1": f1},
-                    step=epoch,
+                    {k: v for k, v in row.items() if k != "epoch"}, step=epoch
                 )
             if f1 > best_f1:
                 best_f1, best_epoch = f1, epoch
@@ -168,6 +177,7 @@ def train_pose_baseline(args) -> dict:
                         "scaler": {"mean": mean.tolist(), "std": std.tolist()},
                         "best_macro_f1": best_f1,
                         "best_epoch": best_epoch,
+                        "selection_metric": "macro_f1_present",
                     },
                     os.path.join(args.out_dir, "best.pt"),
                 )
@@ -183,7 +193,12 @@ def train_pose_baseline(args) -> dict:
     report = {
         "model": "pose_mlp",
         "best_epoch": best_epoch,
-        "val_macro_f1": best_f1,
+        "selection_metric": "macro_f1_present",
+        "val_macro_f1_present": best_f1,
+        "val_metrics_best": {
+            k: history[best_epoch - 1][k]
+            for k in ("val_macro_f1_all18", "val_sink_rate", "val_macro_f1")
+        } if best_epoch > 0 else None,
         "val_accuracy": history[best_epoch - 1]["val_accuracy"]
         if best_epoch > 0
         else None,
@@ -194,7 +209,7 @@ def train_pose_baseline(args) -> dict:
     with open(os.path.join(args.out_dir, "report.json"), "w") as f:
         json.dump(report, f, indent=2)
     print(
-        f"BEST val macro-F1 {best_f1:.4f} "
+        f"BEST val macro-F1 present {best_f1:.4f} "
         f"(acc {report['val_accuracy']:.4f}) at epoch {best_epoch}"
     )
     return report
