@@ -880,6 +880,60 @@ def video_info(path: str):
     return info
 
 
+def video_duration(path: str) -> float:
+    """Length in seconds: container duration from ffprobe if available
+    (right for variable-frame-rate phone video), else frames / fps."""
+    if shutil.which("ffprobe"):
+        r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                            "-of", "csv=p=0", path], check=False, capture_output=True,
+                           text=True, timeout=60)
+        try:
+            return float(r.stdout.strip())
+        except ValueError:
+            pass
+    info = video_info(path)
+    return info["frames"] / info["fps"] if info["fps"] > 0 else 0.0
+
+
+def prepare_window(src: str, out_path: str, start_s: float = 0.0,
+                   max_s: float = 10.0, max_side: int = 1280, fps: float = TRAINING_FPS,
+                   timeout_s: float = 300.0) -> dict:
+    """Cut ``[start_s, start_s + max_s)`` out of an uploaded video *before*
+    the heavy stages, so a long, 4K, HEVC or variable-frame-rate upload
+    becomes a short constant-fps H.264 file the pipeline handles in bounded
+    time and memory. Needs ffmpeg; without it the original file is returned
+    and ``run_clip``'s own start/duration window applies.
+
+    Returns a dict: ``path`` (file to analyse), ``source_duration_s``,
+    ``start_s``, ``end_s`` (the window actually analysed, in the source's
+    time), ``trimmed`` (True if the source was longer than the window) and
+    ``reencoded`` (True if ``path`` is the ffmpeg cut). Raises ValueError if
+    the start is past the end of the video."""
+    dur = video_duration(src)
+    if dur <= 0:
+        raise ValueError("could not read the video's length")
+    if start_s < 0 or start_s >= dur:
+        raise ValueError(f"start time {start_s:.1f} s is past the end of the video "
+                         f"({dur:.1f} s)")
+    end = min(dur, start_s + max_s)
+    out = {"source_duration_s": round(dur, 3), "start_s": round(start_s, 3),
+           "end_s": round(end, 3), "trimmed": dur > start_s + max_s + 1e-3,
+           "reencoded": False, "path": src}
+    if not shutil.which("ffmpeg"):
+        return out
+    scale = (f"scale='if(gte(iw,ih),min({max_side},iw),-2)'"
+             f":'if(gte(iw,ih),-2,min({max_side},ih))'")
+    cmd = ["ffmpeg", "-v", "error", "-y", "-ss", f"{start_s:.3f}", "-i", src,
+           "-t", f"{end - start_s:.3f}", "-vf", f"{scale},fps={fps:g}", "-an",
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+           "-pix_fmt", "yuv420p", out_path]
+    r = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=timeout_s)
+    if r.returncode != 0 or not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
+        raise RuntimeError(f"could not cut the video with ffmpeg: {r.stderr.strip()[-300:]}")
+    out.update(path=out_path, reencoded=True)
+    return out
+
+
 def iter_frames(path: str, indices):
     """Yield (position, source index, BGR frame) for the wanted indices,
     decoding sequentially (no seeking: exact and cheap)."""
