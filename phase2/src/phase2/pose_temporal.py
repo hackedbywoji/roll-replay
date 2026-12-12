@@ -83,6 +83,27 @@ _FLIP = torch.tensor(COCO_FLIP_INDEX, dtype=torch.long)
 # Sequences
 # ---------------------------------------------------------------------------
 
+def sequence_order(names, frames) -> np.ndarray:
+    """Positions that sort entries by (stream, frame), the order every
+    temporal step (windows, smoothing, Viterbi) works in."""
+    return np.array(
+        sorted(range(len(names)), key=lambda i: (stream_of(names[i]), frames[i])),
+        dtype=np.int64,
+    )
+
+
+def segment_ids(names, frames, max_gap: int = 5) -> np.ndarray:
+    """Segment id per entry of an already (stream, frame)-ordered sequence:
+    a new stream or a frame gap > ``max_gap`` starts a new segment."""
+    n = len(names)
+    segment = np.zeros(n, dtype=np.int64)
+    for i in range(1, n):
+        new = (stream_of(names[i]) != stream_of(names[i - 1])
+               or frames[i] - frames[i - 1] > max_gap)
+        segment[i] = segment[i - 1] + int(new)
+    return segment
+
+
 class PoseSequences:
     """Normalised poses of one split, ordered by (stream, frame).
 
@@ -121,12 +142,7 @@ class PoseSequences:
         )
         self.names = [e["image"] for e in ordered]
         self.frames = np.array([e["frame"] for e in ordered], dtype=np.int64)
-        streams = [stream_of(name) for name in self.names]
-        self.segment = np.zeros(n, dtype=np.int64)
-        for i in range(1, n):
-            new = (streams[i] != streams[i - 1]
-                   or self.frames[i] - self.frames[i - 1] > max_gap)
-            self.segment[i] = self.segment[i - 1] + int(new)
+        self.segment = segment_ids(self.names, self.frames, max_gap)
         self.seg_start = np.zeros(n, dtype=np.int64)
         self.seg_end = np.zeros(n, dtype=np.int64)
         if n:

@@ -6,8 +6,9 @@
 #   docker build -t bjj-classifier .
 #   docker run -p 7860:7860 bjj-classifier
 # The trained weights go in weights/best.pt (downloaded from the Hugging Face
-# Hub or copied from a training run); without them the demo exits with a
-# clear error instead of serving a random model.
+# Hub or copied from a training run). Without them the demo still starts;
+# on the first prediction it tries the Hugging Face Hub and, if that fails,
+# shows a clear error in the UI instead of serving a random model.
 FROM python:3.12-slim
 
 WORKDIR /app

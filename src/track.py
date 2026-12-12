@@ -40,6 +40,7 @@ OTHER_BOX = (160, 160, 160)  # grey: detections that are not the two athletes
 TRAIL_LEN = 450  # frames of history kept per fighter (~15 s at 30 fps)
 SMOOTH_WINDOW = 5  # frames averaged to steady the feet point
 MIN_TRAIL_STEP_PX = 2.0  # ignore jitter smaller than this
+TIMELINE_HZ = 10.0  # timeline samples per second of video
 
 
 def parse_args() -> argparse.Namespace:
@@ -77,6 +78,12 @@ def smooth(points: deque) -> tuple[float, float]:
     recent = list(points)[-SMOOTH_WINDOW:]
     xs, ys = zip(*recent)
     return (sum(xs) / len(xs), sum(ys) / len(ys))
+
+
+def timeline_stride(fps: float) -> int:
+    """Frames between timeline samples so the timeline is ~TIMELINE_HZ
+    whatever the clip's frame rate (3 at 29.97/30 fps, 6 at 60 fps)."""
+    return max(1, round(fps / TIMELINE_HZ))
 
 
 def select_athletes(
@@ -169,6 +176,7 @@ def main() -> None:
     seen_so_far: dict[int, int] = defaultdict(int)
     zone_frames: dict[int, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     timeline: list[dict] = []
+    stride = timeline_stride(fps)
 
     for frame_idx, per_frame in enumerate(detections):
         ok, frame = cap.read()
@@ -229,7 +237,7 @@ def main() -> None:
                 )
 
         # Timeline sample (10 Hz) for charts and the LinkedIn post.
-        if frame_idx % 3 == 0:
+        if frame_idx % stride == 0:
             sample: dict = {"t": round(frame_idx / fps, 2)}
             for track_id, point in visible.items():
                 sample[labels[track_id]] = [round(point[0], 1), round(point[1], 1)]

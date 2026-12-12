@@ -53,3 +53,12 @@ def test_select_athletes_empty_and_single():
     assert track.select_athletes({}, {}) == ([], {}, [])
     athletes, labels, fragments = track.select_athletes({4: 3}, {4: 1})
     assert athletes == [4] and labels == {4: "Fighter A"} and fragments == []
+
+
+@pytest.mark.parametrize(
+    "fps, stride", [(29.97, 3), (30.0, 3), (25.0, 2), (60.0, 6), (59.94, 6),
+                    (5.0, 1)],
+)
+def test_timeline_stride_keeps_10hz(fps, stride):
+    # was a hard-coded every-3rd-frame: 10 Hz only for ~30 fps clips
+    assert track.timeline_stride(fps) == stride

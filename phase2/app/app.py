@@ -13,6 +13,7 @@ import sys
 
 import gradio as gr
 import matplotlib
+from PIL import Image
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -76,7 +77,11 @@ def classify(image):
     fig.savefig(buf, format="png", dpi=100)
     plt.close(fig)
     buf.seek(0)
-    return labels, buf.read()
+    # gr.Image output takes a PIL image / array / path, not raw PNG bytes
+    # (bytes raise "Cannot process this value as an Image").
+    with Image.open(buf) as chart:
+        chart.load()
+        return labels, chart.copy()
 
 
 EXAMPLES = os.path.join(os.path.dirname(__file__), "examples")

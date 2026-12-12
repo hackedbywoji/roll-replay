@@ -11,6 +11,6 @@
 fusion: log_linear
 members:
   - checkpoint: runs/pose_temporal/best.pt       # step 2 (pose_tcn / pose_bigru)
-    weight: 0.5                                   # w (set from the val search)
+    weight: 0.75                                  # w (frozen: val search 2026-12, best 0.75)
   - checkpoint: runs/crop_efficientnet_b0/checkpoints/best.pt  # step 3
-    weight: 0.5                                   # 1 - w
+    weight: 0.25                                  # 1 - w (frozen)
