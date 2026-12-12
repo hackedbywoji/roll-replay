@@ -8,7 +8,10 @@ pillow
 pyyaml
 scikit-learn
 huggingface_hub==2.7.0
-ultralytics==8.4.233   # AGPL-3.0: person detection + YOLO11-pose
+# Ultralytics' official headless build (same code and version as `ultralytics`).
+# Plain `ultralytics` pulls opencv-python, which needs libGL.so.1; that is
+# missing on Streamlit Cloud and crashed the live demo (2026-12-12).
+ultralytics-opencv-headless==8.4.233   # AGPL-3.0: person detection + YOLO11-pose
 lap==0.5.14            # ByteTrack assignment; without it Ultralytics pip-installs at runtime
 opencv-python-headless==5.1.0.95
 streamlit
