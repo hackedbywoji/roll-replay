@@ -1,27 +1,111 @@
-# Roll Replay
+# Roll Replay: a BJJ position classifier
 
+[![PyTorch](https://img.shields.io/badge/PyTorch-EE4C2C.svg?logo=pytorch&logoColor=white)](https://pytorch.org/)
+[![Test macro-F1](https://img.shields.io/badge/test_macro--F1-0.7691-brightgreen.svg)](phase2/final-pipeline.md)
+[![Hugging Face model](https://img.shields.io/badge/%F0%9F%A4%97_weights-bjj--position--classifier-yellow.svg)](https://huggingface.co/jowigutierrez/bjj-position-classifier)
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
+[![Data: Ljubljana BJJ Positions](https://img.shields.io/badge/data-Ljubljana_BJJ_Positions_(CC_BY--NC--SA)-lightgrey.svg)](https://vicos.si/resources/jiujitsu/)
+[![Code: MIT](https://img.shields.io/badge/code-MIT-yellow.svg)](LICENSE)
+
+> **I trained a model that names the position two grapplers are in,
+> frame by frame: guard, mount, side control, back, turtle, takedown and
+> more (18 classes).** Both of its networks were trained in PyTorch. On
+> held-out camera views of the Ljubljana BJJ Positions dataset it scores
+> **test macro-F1 0.7691** (accuracy 0.8244, n = 43,901 frames, one run
+> with frozen settings).
+>
+> **The data is not mine.** Training and test data is the
+> [Ljubljana BJJ Positions Dataset](https://vicos.si/resources/jiujitsu/)
+> (ViCoS Lab, University of Ljubljana; Hudovernik & Skočaj, ACM MMSports'22):
+> 120,279 labelled frames of gi sparring filmed by 3 phone cameras, licensed
+> **CC BY-NC-SA 4.0**. My trained weights inherit that licence. Only the
+> code in this repo is MIT.
+>
+> Code, training and evaluation: **[`phase2/`](phase2/README.md)** ·
+> Weights: **[Hugging Face](https://huggingface.co/jowigutierrez/bjj-position-classifier)** ·
+> Spec: [`phase2/final-pipeline.md`](phase2/final-pipeline.md)
+<!-- DEMO: add "> **Try it:** [live demo](URL) (Streamlit, CPU, ~10 s of video per run)" as the first line of this quote once deployed -->
+
+| Test set, 18 classes | Macro-F1 |
+|---|---|
+| Pose TCN alone (trained from scratch) | 0.7296 |
+| Crop EfficientNet-B0 alone (fine-tuned) | 0.6425 |
+| Fusion of both, no smoothing | 0.7485 |
+| **Fusion + HMM-Viterbi (frozen pipeline)** | **0.7691** |
+
+| | What it is | Where it comes from |
+|---|---|---|
+| **Trained by me** | Temporal pose network (TCN over 16-frame keypoint sequences of both athletes), trained from scratch | `phase2/` |
+| **Trained by me** | EfficientNet-B0 on crops around the athletes, fine-tuned from ImageNet | `phase2/` |
+| **Built by me** | Log-linear fusion of both models + HMM-Viterbi smoothing (transitions from the train split only); the evaluation | `phase2/` |
+| Pretrained, off the shelf | YOLO11 person detection and tracking, YOLO11-pose keypoints | Ultralytics |
+
+### Design decisions, and why
+
+1. **Split by camera view, not by frame.** Consecutive frames are near
+   duplicates, so a random frame split would leak. Each sparring session
+   was filmed by 2–3 cameras; train, validation and test each get different
+   camera views ([`split.yaml`](phase2/configs/split.yaml)). All 18 classes
+   stay in train and test. This measures generalisation to a **new
+   viewpoint of the same sessions**, not to new athletes or gyms.
+2. **Pose network first.** A position is a configuration of two bodies, so
+   the main model is a temporal convolutional network over 16-frame windows
+   of both athletes' 17 COCO keypoints, predicting the centre frame. It is
+   the strongest single model (test 0.7296).
+3. **An image model on top.** EfficientNet-B0 (ImageNet weights,
+   fine-tuned) sees a crop around both athletes. It is weaker alone (test
+   0.6425), yet fusing it still lifts the pose model from 0.7296 to
+   0.7485 on test.
+4. **Log-linear fusion, weight picked on validation.**
+   `log p = 0.75·log p_pose + 0.25·log p_crop`. The 0.75 came from a grid
+   search on validation and sits on a flat plateau (0.65–0.75 within
+   0.005), so it is not a fragile pick.
+5. **HMM-Viterbi smoothing.** Positions last for seconds, so per-frame
+   flicker is mostly error. An 18×18 transition matrix counted on the
+   **train split only** feeds Viterbi decoding: +0.0206 on test
+   (0.7485 → 0.7691). It is offline: it needs the whole segment.
+6. **Test touched once.** Every setting was frozen on validation
+   ([`final-pipeline.md`](phase2/final-pipeline.md)), then test was run a
+   single time on Kaggle. Nothing was retuned afterwards. One seed.
+
+What it does **not** show: performance on new athletes, gyms, no-gi or
+competition video, or with poses from a pose estimator instead of the
+dataset's own (the evaluation uses the dataset's poses; the video pipeline
+uses YOLO11-pose).
+
+### Run it
+
+Run the frozen pipeline on a video (person tracking, YOLO11-pose, the
+trained models, smoothing; out: annotated video + per-second position
+timeline as JSON):
+
+```bash
+cd phase2
+PYTHONPATH=src python -m phase2.clip_inference VIDEO.mp4 --out-dir out/ --duration 30
+```
+
+**Scope.** The score measures generalisation to unseen camera views of the
+same sparring sessions. On any other footage (other gyms, competition
+video, no-gi) the output is out-of-domain and unvalidated. Weights are
+CC BY-NC-SA 4.0 (they inherit the dataset licence).
+
+---
+
+## Phase 1: athlete tracker (pretrained YOLO11, built first)
+
+Before the classifier, Roll Replay started as a tracker built in a weekend
+on pretrained Ultralytics models (`src/`): point it at a training clip and
+it follows both athletes, draws their trails on the mat, and turns the roll
+into numbers (distance covered, time visible, where each fighter spent the
+roll). One fixed camera, no wearables, no multi-camera rig, no cloud.
+
 [![YOLO11](https://img.shields.io/badge/YOLO-11-00FFFF.svg)](https://docs.ultralytics.com/)
 [![Ultralytics Tracker](https://img.shields.io/badge/tracker-Ultralytics_Tracker-orange.svg)](https://docs.ultralytics.com/modes/track/)
 [![OpenCV](https://img.shields.io/badge/OpenCV-4.10-green.svg)](https://opencv.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Computer vision for grappling: point it at a training clip and it tracks the two
-athletes, draws their trails on the mat, and turns the roll into shareable
-numbers — distance covered, time visible, and where each fighter spent the
-roll. Phase 2 adds a position classifier (guard, mount, side control...)
-and a clip pipeline that turns a video into a position timeline; see
-[`phase2/`](phase2/README.md). On the Ljubljana BJJ Positions dataset it
-scores **test macro-F1 0.7691** over 18 classes (accuracy 0.8244; camera
-views never used in training, single run); on other footage its output is
-out-of-domain and unvalidated.
+![Roll Replay tracker demo: two grapplers tracked with trails on the mat](assets/demo.gif)
 
-Built in a weekend, running on a single fixed camera, with the footage and
-the model under your control. No wearables, no multi-camera rig, no cloud.
-
-![Roll Replay demo — two grapplers tracked with trails on the mat](assets/demo.gif)
-
-## Demo
+### Tracker demo
 
 Input: 26 seconds of BJJ training, two athletes on a mat, one fixed camera.
 Output: the same clip with both fighters tracked, labelled and trailed, plus
@@ -42,7 +126,7 @@ Footage: [Pexels, RDNE Stock project](https://www.pexels.com/video/video-of-a-me
 [8611644](https://www.pexels.com/video/two-men-doing-jiu-jitsu-8611644/)
 and [8611520](https://www.pexels.com/video/men-grappling-each-other-8611520/).
 
-## How it works
+### How the tracker works
 
 | Stage | Tool | What it does |
 | --- | --- | --- |
@@ -69,7 +153,7 @@ athlete-frames, zero tracker fragments across all three. The hardest clip
 (8611644, near-constant entanglement) still only reaches ~52% coverage —
 see Known limitations.
 
-## Quickstart
+### Tracker quickstart
 
 ```bash
 git clone https://github.com/jowigutierrez/roll-replay.git
@@ -104,8 +188,10 @@ On Google Colab (free GPU), the same command runs as-is after
 
 ```
 roll-replay/
+├── phase2/                       # position classifier: training, eval, clip pipeline
+│   └── streamlit/                # demo app (Streamlit Community Cloud)
 ├── src/
-│   └── track.py                  # detection + tracking + rendering + stats
+│   └── track.py                  # Phase 1: detection + tracking + rendering + stats
 ├── trackers/
 │   ├── ultralytics_tracker.yaml # default tracker (ReID, stable identities)
 │   └── bytetrack_grappling.yaml # ByteTrack tuned for entangled athletes
@@ -113,7 +199,6 @@ roll-replay/
 │   ├── stats_8611714.json       # example output for the demo clip
 │   ├── stats_8611644.json       # hardest clip (near-constant entanglement)
 │   └── stats_8611520.json       # cleanest separation
-├── phase2/                       # position classifier + clip pipeline
 ├── requirements.txt
 ├── LICENSE
 └── README.md
@@ -145,6 +230,7 @@ roll-replay/
 
 ## Credits
 
+- Training data: [Ljubljana BJJ Positions Dataset](https://vicos.si/resources/jiujitsu/) (ViCoS Lab, University of Ljubljana), CC BY-NC-SA 4.0
 - Footage: RDNE Stock project, via [Pexels](https://www.pexels.com/)
 - Detection & tracking: [Ultralytics YOLO](https://docs.ultralytics.com/)
 
