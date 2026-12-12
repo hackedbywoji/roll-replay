@@ -9,14 +9,17 @@
 Computer vision for grappling: point it at a training clip and it tracks the two
 athletes, draws their trails on the mat, and turns the roll into shareable
 numbers — distance covered, time visible, and where each fighter spent the
-roll.
+roll. Phase 2 adds a position classifier (guard, mount, side control...)
+and a clip pipeline that turns a video into a position timeline; see
+[`phase2/`](phase2/README.md). On the Ljubljana BJJ Positions dataset it
+scores **test macro-F1 0.7691** over 18 classes (accuracy 0.8244; camera
+views never used in training, single run); on other footage its output is
+out-of-domain and unvalidated.
 
 Built in a weekend, running on a single fixed camera, with the footage and
 the model under your control. No wearables, no multi-camera rig, no cloud.
 
-![Roll Replay demo — two grapplers tracked with trails on the mat](assets/image.gif)
-
-<video src="assets/linkedin_split.mp4" controls width="100%"></video>
+![Roll Replay demo — two grapplers tracked with trails on the mat](assets/demo.gif)
 
 ## Demo
 
@@ -110,6 +113,7 @@ roll-replay/
 │   ├── stats_8611714.json       # example output for the demo clip
 │   ├── stats_8611644.json       # hardest clip (near-constant entanglement)
 │   └── stats_8611520.json       # cleanest separation
+├── phase2/                       # position classifier + clip pipeline
 ├── requirements.txt
 ├── LICENSE
 └── README.md
@@ -122,15 +126,19 @@ roll-replay/
   briefly disappears. The tracker recovers when they separate.
 - **Distances are in pixels, not metres.** The camera is a side view, so
   there is no real-world scale yet. A court/mat homography is on the roadmap.
-- **Positions are not classified yet.** This version tracks *where* the
-  athletes are, not *what* position they are in (guard, mount, back...).
-  That is phase 2.
+- **Positions are classified in phase 2, with caveats.** The tracker in
+  `src/track.py` reports *where* the athletes are. The position classifier
+  and the video-to-timeline pipeline live in [`phase2/`](phase2/README.md);
+  they were trained and scored on the Ljubljana BJJ dataset only, so on
+  any other footage (including the Pexels clips above) their output is
+  out-of-domain and unvalidated.
 
 ## Roadmap
 
-- [ ] Position classifier (guard / mount / back / side control) trained on the
+- [x] Position classifier (guard / mount / back / side control) trained on the
   [Ljubljana BJJ Positions dataset](https://vicos.si/resources/jiujitsu/)
-  (120k labelled images, 10 positions)
+  (120k labelled images, 10 positions): [`phase2/`](phase2/README.md)
+- [ ] Validate positions on footage outside the Ljubljana dataset
 - [ ] Top / bottom timeline: who is on top, and for how long
 - [ ] Real-world units via mat homography
 - [ ] Web dashboard to browse analysed rolls

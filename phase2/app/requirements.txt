@@ -1,0 +1,13 @@
+# Hugging Face Space (CPU). The Space installs the CPU torch wheel it
+# finds. Versions pinned to the ones tested locally on 2026-12-12.
+torch==2.15.0
+torchvision==0.29.2
+numpy
+pillow
+pyyaml
+scikit-learn
+matplotlib
+gradio==6.33.0
+huggingface_hub==2.7.0
+ultralytics==8.4.233   # AGPL-3.0: person detection + YOLO11-pose
+opencv-python-headless==5.1.0.95

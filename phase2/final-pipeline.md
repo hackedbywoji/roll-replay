@@ -5,6 +5,23 @@ This spec is frozen. Everything below was chosen on **validation** (streams
 **once**, on Kaggle, with exactly these settings. Nothing is retuned after
 that run.
 
+## Test result (single run, 2026-12-12)
+
+Run once on Kaggle with exactly the settings below; nothing was changed
+afterwards. Test = streams 02, 05, 08, 10, 13, 15 (all 18 classes,
+n = 43,901 frames).
+
+| Variant (TEST) | macro-F1 (18 classes) | accuracy | sink_rate |
+|---|---|---|---|
+| Pose TCN alone (member0) | 0.7296 | — | — |
+| Crop EfficientNet-B0 alone (member1) | 0.6425 | — | — |
+| Fused raw (secondary ablation) | 0.7485 | — | — |
+| **Fused + HMM-Viterbi (headline)** | **0.7691** | **0.8244** | **0.0** |
+
+Validation figures below are **validation** (14 of 18 classes; w and the
+smoothing were chosen on it). They are not directly comparable with the
+test figure above (18 classes).
+
 ## Members
 
 | # | Member | Checkpoint | Val macro_f1_present (raw) | Val sink_rate |

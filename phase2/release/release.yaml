@@ -1,0 +1,53 @@
+name: Roll Replay BJJ position pipeline (frozen 2026-12-12)
+spec: phase2/final-pipeline.md
+members:
+- role: pose
+  model: pose_tcn
+  file: pose_tcn_weights.pt
+  input: 16-frame windows of pose v2 features (2 x COCO-17), centre-frame label
+- role: crop
+  model: efficientnet_b0
+  file: crop_efficientnet_b0_weights.pt
+  input: 224 px square crop around both athletes' keypoints (c >= 0.3, +20% margin)
+fusion:
+  type: log_linear
+  weights:
+  - 0.75
+  - 0.25
+  formula: log p = w log p_pose + (1 - w) log p_crop, renormalised
+smoothing:
+  type: hmm_viterbi
+  transitions: hmm_transitions_train.npy
+  transitions_source: train split only (streams 00, 03, 06, 09, 11, 14), add-1 smoothed
+  max_gap_frames: 5
+frame_rate_assumed_fps: 30.0
+classes: 18 (phase2.data.CLASSES order)
+metrics:
+  validation:
+    macro_f1_present: 0.8151
+    macro_f1_all18: 0.6339
+    sink_rate: 0.02
+    accuracy: 0.8445
+    note: VALIDATION (streams 01, 04, 07, 12; 14 of 18 classes); w and the smoothing were chosen on it
+  test:
+    macro_f1_present: 0.7691
+    accuracy: 0.8244
+    sink_rate: 0.0
+    n: 43901
+    fused_raw_macro_f1: 0.7485
+    pose_member_macro_f1: 0.7296
+    crop_member_macro_f1: 0.6425
+    note: TEST (streams 02, 05, 08, 10, 13, 15; all 18 classes); single run with the frozen settings,
+      2026-12-12
+  scope: viewpoint generalisation on the Ljubljana dataset, not new-match generalisation; dataset poses,
+    not estimator poses
+licences:
+  weights: CC BY-NC-SA 4.0 (inherited from the dataset; non-commercial)
+  dataset: Ljubljana BJJ Positions Dataset, ViCoS Lab, CC BY-NC-SA 4.0; cite Hudovernik & Skocaj, ACM
+    MMSports'22, doi:10.1145/3552437.3555707
+  clip_inference_pose_estimator: Ultralytics YOLO11 / YOLO11-pose, AGPL-3.0
+out_of_domain: Predictions on footage other than the Ljubljana dataset are out-of-domain and unvalidated.
+sha256:
+  pose_tcn_weights.pt: 1fe1774b7a14d1f39606600146a3b1553e4887e739bc2beb877b30e876f08fc1
+  crop_efficientnet_b0_weights.pt: 88c4e52c60763448d7c134af1074028471596cca187ba942b11c8f1a2ffbe57f
+  hmm_transitions_train.npy: f69fed73adfc05a69f40231c1ace8d515c1b1645989cd500dc17aca84a2f7010

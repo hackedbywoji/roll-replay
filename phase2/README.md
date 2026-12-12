@@ -1,8 +1,67 @@
 # Roll Replay — Phase 2: BJJ Position Classifier (PyTorch)
 
-A PyTorch image classifier that recognises the position two athletes are in
-(18 classes) from a single frame. It is the second half of Roll Replay:
-Phase 1 tracks the athletes, Phase 2 names what they are doing.
+A PyTorch pipeline that recognises the position two athletes are in
+(18 classes) from their poses and a crop of the image, smoothed over time.
+It is the second half of Roll Replay: Phase 1 tracks the athletes, Phase 2
+names what they are doing.
+
+## Final pipeline (frozen 2026-12-12)
+
+Spec, evidence and the exact test commands: [`final-pipeline.md`](final-pipeline.md).
+
+- **Members:** temporal pose TCN (16-frame windows of normalised COCO-17
+  poses of both athletes) and a cropped-image EfficientNet-B0 (square crop
+  around both athletes).
+- **Fusion:** log-linear, `log p = 0.75 log p_pose + 0.25 log p_crop`.
+- **Smoothing:** HMM-Viterbi, transitions estimated on the train split only.
+
+| Split | macro_f1_present | macro_f1_all18 | sink_rate | accuracy |
+|---|---|---|---|---|
+| **Validation** (streams 01, 04, 07, 12; 14 of 18 classes) | 0.8151 | 0.6339 | 0.0200 | 0.8445 |
+| **Test** (streams 02, 05, 08, 10, 13, 15; all 18 classes; n = 43,901; run once) | **0.7691** | 0.7691 (all 18 present) | 0.0 | 0.8244 |
+
+Test ablations (same single run, macro-F1 over 18 classes): pose TCN alone
+0.7296, crop EfficientNet-B0 alone 0.6425, fused without smoothing 0.7485,
+fused + HMM-Viterbi (the frozen pipeline) **0.7691**.
+
+Caveats, every time these numbers are quoted:
+- The validation figure is **validation**: the fusion weight and the
+  smoothing were chosen on it, so it carries some selection optimism. The
+  test figure is from a single run with the frozen settings; nothing was
+  retuned after it.
+- Validation covers 14 of 18 classes (no turtle, no back), so its
+  macro_f1_present and test's are not directly comparable; macro_f1_all18
+  is the fixed-denominator comparison.
+- Held-out *camera views* of the *same* sparring sessions: this measures
+  viewpoint generalisation, not new athletes, gyms or matches.
+- The classifier reads the dataset's curated poses. On real video the
+  poses come from YOLO11-pose instead (see below), which the numbers above
+  do not cover.
+- One seed. Viterbi is offline (it needs the whole segment).
+
+### Run it on a video (out-of-domain)
+
+[`src/phase2/clip_inference.py`](src/phase2/clip_inference.py) runs the
+frozen pipeline on a match video: person tracking and athlete selection
+(referee/crowd rejected by a heuristic, or two clicked seed points),
+YOLO11-pose per athlete, the frozen TCN + crop fusion and HMM-Viterbi.
+Output: an annotated video and a JSON with a per-second position timeline,
+time in each position and diagnostics.
+
+```bash
+cd phase2
+PYTHONPATH=src python -m phase2.clip_inference VIDEO.mp4 --out-dir out/ \
+    [--seed X1,Y1 --seed X2,Y2 --seed-time 0] [--start 0 --duration 30]
+```
+
+The JSON and the CLI both state it, and so does this README: the weights
+were trained on Ljubljana gi side-camera footage (CC BY-NC-SA 4.0), so
+**predictions on any other footage are out-of-domain and unvalidated**.
+The clip is resampled to 30 fps, an assumption because the dataset does not
+record its frame rate. Athlete identity (the 1/2 in `mount1`/`mount2`)
+can swap when the athletes are entangled. Ultralytics YOLO11 is AGPL-3.0.
+Release artifacts (weights-only checkpoints, the transition matrix,
+`release.yaml`): `python -m phase2.release` writes them to `release/`.
 
 **Scope:** supervised learning by classification · object identification ·
 tracking · activity recognition and understanding — the ACM index terms of
@@ -97,7 +156,9 @@ view); our classifier uses raw pixels, not poses, so the numbers are not
 directly comparable. Every number below is on the by-stream split, i.e.
 **viewpoint generalisation** (validation/test are cameras the model never
 trained on), not new-match generalisation. Target set 2026-12-11:
-macro-F1 **0.70**; the best model on test so far is V2 at 0.4034.
+macro-F1 **0.70**. The frozen final pipeline (top of this README) reaches
+**0.7691 on test**; the tables below are the history of earlier models
+(V2 was the best of them on test, 0.4034).
 
 | Model | Val macro-F1 | Val acc | Test macro-F1 | Test acc |
 |---|---|---|---|---|
@@ -145,8 +206,10 @@ reached 0.5010 (best epoch 23). Per-class report in
 `runs/pose_baseline/val_classification_report.txt` (not committed).
 Strongest classes: standing F1 0.859, 5050_guard 0.831, open_guard 0.83;
 weakest: takedown2 0.380, half_guard1 0.413, side_control2 0.426.
-Validation covers only 14 of 18 classes (no turtle, no back), so the
-macro-F1 is over 14 classes. For reference, the paper's pose classifier
+This legacy macro-F1 averages over the union of true and predicted
+labels, which here covers all 18 classes (it equals `macro_f1_all18`;
+over the 14 classes present in val, `macro_f1_present` is 0.6353,
+`runs/pose_baseline_v4metric/report.json`). For reference, the paper's pose classifier
 scores 78.7% accuracy single-view with both poses — our raw-coordinate MLP
 is a floor, not the target; the image models must beat it.
 
@@ -204,29 +267,34 @@ late fusion) are documented in `claude-v4-step01.md` and
 
 ## Inference and demo
 
+Single image, single checkpoint (image models only):
+
 ```bash
 PYTHONPATH=src python -m phase2.infer --checkpoint weights/best.pt \
   --image frame.jpg --top-k 3
 ```
 
-CPU Docker image (inference only — training runs in Colab):
+Video in, timeline out: `phase2.clip_inference` (see "Run it on a video"
+above). The Gradio demo in [`app/`](app/) runs that clip path (video
+upload, optional clicks on the two athletes, at most 30 s on CPU) with the
+out-of-domain caveats in the UI. `python app/build_space.py --out DIR`
+assembles a Space folder locally; nothing is published by it.
+
+CPU Docker image (inference only — training runs in Colab/Kaggle):
 
 ```bash
-docker build -t bjj-classifier .
-docker run -p 7860:7860 bjj-classifier   # Gradio demo on :7860
+docker build -t bjj-clip-demo .
+docker run -p 7860:7860 -v "$PWD/release:/app/release" bjj-clip-demo
 ```
-
-The Gradio demo lives in [`app/`](app/) for Hugging Face Spaces
-(`jowigutierrez/bjj-position-classifier`, free CPU tier).
 
 ## How Phase 2 connects to Roll Replay
 
-For each tracked frame (sampled at ~1 Hz), take the union bounding box of
-the two athletes, expand by 10%, crop, classify with `infer.py`, and smooth
-with a 6-frame majority vote. Output: a position timeline appended to the
-existing `stats_*.json` format. Domain gap, stated honestly: the Ljubljana
-footage is multi-view gym sparring; the Pexels clips in Roll Replay are
-single side-view technique demonstrations — expect an accuracy drop there.
+Phase 1 (`src/track.py`) tracks the people in a clip. The clip pipeline
+reuses its detector (YOLO11s) and tracker config, selects the two athletes,
+estimates their poses and runs the frozen classifier on them. Domain gap,
+stated honestly: the Ljubljana footage is gi sparring filmed from the side
+by three phone cameras; competition footage and the Pexels clips differ in
+camera, setting and pose source, so the timeline there is unvalidated.
 
 ## Tests
 
