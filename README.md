@@ -50,7 +50,8 @@
    viewpoint of the same sessions**, not to new athletes or gyms.
 2. **Pose network first.** A position is a configuration of two bodies, so
    the main model is a temporal convolutional network over 16-frame windows
-   of both athletes' 17 COCO keypoints, predicting the centre frame. It is
+   of both athletes' 17 COCO keypoints (centred, scaled by torso length,
+   plus relative geometry and joint angles), predicting the centre frame. It is
    the strongest single model (test 0.7296).
 3. **An image model on top.** EfficientNet-B0 (ImageNet weights,
    fine-tuned) sees a crop around both athletes. It is weaker alone (test
@@ -64,9 +65,13 @@
    flicker is mostly error. An 18×18 transition matrix counted on the
    **train split only** feeds Viterbi decoding: +0.0206 on test
    (0.7485 → 0.7691). It is offline: it needs the whole segment.
-6. **Test touched once.** Every setting was frozen on validation
-   ([`final-pipeline.md`](phase2/final-pipeline.md)), then test was run a
-   single time on Kaggle. Nothing was retuned afterwards. One seed.
+6. **Final pipeline tested once.** Every setting was frozen on validation
+   ([`final-pipeline.md`](phase2/final-pipeline.md)), then the pipeline was
+   run on test a single time, on Kaggle. Nothing was retuned afterwards.
+   One seed. Earlier image models that were dropped (ResNet18,
+   EfficientNet-B0, an image+pose hybrid) had been scored on test during
+   development, all at 0.41 or below. The history is in
+   [`phase2/README.md`](phase2/README.md).
 
 What it does **not** show: performance on new athletes, gyms, no-gi or
 competition video, or with poses from a pose estimator instead of the
@@ -101,7 +106,7 @@ roll). One fixed camera, no wearables, no multi-camera rig, no cloud.
 
 [![YOLO11](https://img.shields.io/badge/YOLO-11-00FFFF.svg)](https://docs.ultralytics.com/)
 [![Ultralytics Tracker](https://img.shields.io/badge/tracker-Ultralytics_Tracker-orange.svg)](https://docs.ultralytics.com/modes/track/)
-[![OpenCV](https://img.shields.io/badge/OpenCV-4.10-green.svg)](https://opencv.org/)
+[![OpenCV](https://img.shields.io/badge/OpenCV-5C3EE8.svg?logo=opencv&logoColor=white)](https://opencv.org/)
 
 ![Roll Replay tracker demo: two grapplers tracked with trails on the mat](assets/demo.gif)
 
@@ -109,7 +114,9 @@ roll). One fixed camera, no wearables, no multi-camera rig, no cloud.
 
 Input: 26 seconds of BJJ training, two athletes on a mat, one fixed camera.
 Output: the same clip with both fighters tracked, labelled and trailed, plus
-a per-second timeline of their positions.
+a 10 Hz timeline of each fighter's x/y location in the frame (pixels). The
+tracker says *where* each athlete is, not which BJJ position they are in;
+that is Phase 2.
 
 | | Fighter A (white gi) | Fighter B (grey gi) |
 | --- | --- | --- |
@@ -134,7 +141,7 @@ and [8611520](https://www.pexels.com/video/men-grappling-each-other-8611520/).
 | Tracking | Ultralytics Tracker (with ReID) | Keeps each athlete's identity stable frame to frame, re-finding them after brief occlusions |
 | Stabilisation | Two-pass selection + smoothing | Keeps only the two longest-lived tracks, smooths the feet point, drops tracker fragments |
 | Rendering | OpenCV | Boxes, trails, HUD and the annotated video |
-| Stats | JSON timeline | Positions at 10 Hz, distance, speed and zone shares |
+| Stats | JSON timeline | x/y locations at 10 Hz, distance, speed and zone shares |
 
 Why two passes: when two bodies are fully entangled, the detector sees one
 person and the tracker spawns new identities. Pass 1 records everything;
@@ -178,18 +185,18 @@ python src/track.py --input footage/pexels_8611714.mp4 \
 Outputs:
 
 - `out/tracked.mp4` — annotated video: boxes, trails, HUD
-- `out/stats.json` — per-fighter stats + 10 Hz position timeline
+- `out/stats.json` — per-fighter stats + 10 Hz x/y location timeline (pixels)
 - `out/trail_map.png` — trails plotted on the mat
 
-On Google Colab (free GPU), the same command runs as-is after
-`pip install -r requirements.txt`.
+It should also run on Google Colab after `pip install -r requirements.txt`,
+but that has not been tested.
 
 ## Project structure
 
 ```
 roll-replay/
 ├── phase2/                       # position classifier: training, eval, clip pipeline
-│   └── streamlit/                # demo app (Streamlit Community Cloud)
+│   └── streamlit/                # Streamlit demo app (not deployed yet)
 ├── src/
 │   └── track.py                  # Phase 1: detection + tracking + rendering + stats
 ├── trackers/

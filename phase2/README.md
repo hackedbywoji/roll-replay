@@ -67,8 +67,6 @@ Release artifacts (weights-only checkpoints, the transition matrix,
 tracking · activity recognition and understanding — the ACM index terms of
 the paper behind the dataset.
 
-Full training plan (dataset, split, models, evaluation): [`../phase2-plan.md`](../phase2-plan.md)
-
 ## Dataset
 
 [Ljubljana BJJ Positions Dataset](https://vicos.si/resources/jiujitsu/)
@@ -90,9 +88,10 @@ near-duplicates. See [`configs/split.yaml`](configs/split.yaml):
 
 | Split | Streams | Images |
 |---|---|---|
-| Train | 00, 03, 06, 09, 11, 14 | ~46,000 |
-| Validation | 01, 04, 07, 12 | ~30,000 |
-| Test | 02, 05, 08, 10, 13, 15 | ~44,000 |
+| Train | 00, 03, 06, 09, 11, 14 | 46,247 |
+| Validation | 01, 04, 07, 12 | 30,131 |
+| Test | 02, 05, 08, 10, 13, 15 | 43,901 |
+| **Total** | 16 streams | **120,279** |
 
 Validation covers only 14 of 18 classes (no turtle, no back). The split
 measures **viewpoint generalisation**, not new-match generalisation — say
@@ -100,15 +99,20 @@ so whenever the numbers are quoted.
 
 ## How to train
 
-Image models need the ~10 GB `images.zip`, which is downloaded inside
-Google Colab at training time (never locally):
+Where the reported runs happened:
 
-1. Open [`colab_train.ipynb`](colab_train.ipynb) in Colab, Runtime → T4 GPU.
-2. Run the cells top to bottom: it downloads and verifies the data
-   (expect 120,279 files; confirms the image extension), mounts Drive,
-   smoke-tests the loader, then trains.
-3. Checkpoints go to Drive every epoch; training supports `--resume` if a
-   session dies.
+- **Image models** (ResNet18, the EfficientNet-B0 variants, the hybrids and
+  the final crop EfficientNet-B0) were trained on **Kaggle** (T4 GPUs), with
+  the `phase2.train` / `phase2.ensemble` commands below. The single test run
+  of the frozen pipeline was also on Kaggle. They need the ~10 GB image set,
+  which was never downloaded locally.
+- **Pose models** (pose-MLP baseline, pose-MLP v2, temporal pose TCN) need
+  no images and were trained on CPU.
+
+[`colab_train.ipynb`](colab_train.ipynb) is an alternative notebook for a
+free Colab T4: it downloads and verifies the images (120,279 files),
+checkpoints to Drive every epoch, and supports `--resume`. None of the
+reported numbers come from it.
 
 The pose-MLP baseline needs no images and runs on CPU in minutes:
 
@@ -145,15 +149,18 @@ PYTHONPATH=src python -m phase2.ensemble --config configs/ensemble_v1_v2_v3.yaml
   --split validation --out-dir runs/ensemble_v1_v2_v3
 ```
 
-Val first; test once, only if the val ensemble macro-F1 beats the best
-single model's val macro-F1.
+This ensemble scored below hybrid v1 on validation, so it was never run on
+test. That line of models is closed. The test split has since been used
+for the frozen final pipeline (once), and no further test runs are
+planned.
 
 ## Results
 
 Primary metric: **macro-F1** on the test split (18 classes, imbalanced).
-The paper's honest single-view reference is **78.7%** (two poses, one
-view); our classifier uses raw pixels, not poses, so the numbers are not
-directly comparable. Every number below is on the by-stream split, i.e.
+The paper's honest single-view reference is **78.7%** accuracy (two
+poses, one view). Apart from the pose-MLP baseline, the history models in the table below
+used raw pixels, not poses, so they are not directly comparable with it;
+the frozen pipeline uses both poses plus a crop, on a different split. Every number below is on the by-stream split, i.e.
 **viewpoint generalisation** (validation/test are cameras the model never
 trained on), not new-match generalisation. Target set 2026-12-11:
 macro-F1 **0.70**. The frozen final pipeline (top of this README) reaches
@@ -187,17 +194,17 @@ worse test, i.e. it overfits the validation viewpoints. Per-class val
 (best checkpoint): open_guard2 0.867, open_guard1 0.769, standing 0.767;
 side control almost never predicted (F1 0.071–0.080, recall ~0.04). The
 v3 hybrid (focal loss gamma 2.0, dropout 0.5, lr_backbone 2e-5, freeze 2,
-153-dim relative pose features — see `retrain-v3-plan.md`) peaked at
+153-dim relative pose features) peaked at
 epoch 5 (val macro-F1 0.3460, only 0.0006 below v1), early stop epoch 10;
 it was NOT test-evaluated (condition: beat v1's 0.3466 on val). Focal
 loss helped its targets — 5050_guard 0.703 (v1: 0.530), side control
 0.177/0.146 (v1: 0.080/0.071) — but destroyed takedowns (0.081/0.025 vs
 v1 0.303/0.144) and mount2 (0.333 vs 0.548). The two hybrids have
-complementary per-class strengths, so the next step is an ensemble, not
-another retrain: `configs/ensemble_v1_v2_v3.yaml` averages the softmax
-probabilities of V2 + hybrid v1 + hybrid v3 (equal weights) with
-`phase2/ensemble.py`. Val first; test once, only if the val ensemble
-beats 0.3466.
+complementary per-class strengths, so an ensemble was tried next:
+`configs/ensemble_v1_v2_v3.yaml` averages the softmax probabilities of
+V2 + hybrid v1 + hybrid v3 (equal weights) with `phase2/ensemble.py`. It
+scored 0.3447 on validation, below hybrid v1, so it was never run on test
+and this line of models was dropped for the v4 pose-first pipeline.
 
 Pose-MLP details (run 2026-12-11, CPU, ~4 min, best epoch 20 of 30,
 early stopping patience 5): val macro-F1 **0.4941**, val accuracy
@@ -225,8 +232,7 @@ over the 14 classes present in val. It is reported next to
 `macro_f1_all18` (fixed 18-class denominator) and `sink_rate` (the share
 of predictions in classes absent from the split). The 0.70 target is
 defined on val `macro_f1_present`. The legacy numbers above are kept
-unchanged for comparability. See `claude-review-v3.md`, which is in
-Spanish.
+unchanged for comparability.
 
 | Model | Val macro-F1 (legacy) | Val `macro_f1_present` (14 classes) | Val acc | Val sink rate |
 |---|---|---|---|---|
@@ -259,11 +265,13 @@ chosen on val among 3 variants, it scores 0.7879 (15-frame moving
 average) and 0.8028 (HMM-Viterbi with train transitions). The takedowns
 gain the most.
 
-Caveats: a single seed; val has 1–6
-episodes per class; test has not been evaluated yet (it will be, once, at
-the end of v4). Steps 2–4 (temporal pose model, cropped-image branch,
-late fusion) are documented in `claude-v4-step01.md` and
-`claude-full-project.md`, both in Spanish.
+Caveats: a single seed; val has 1–6 episodes per class. In v4, test was
+run once, at the end, on the frozen fusion pipeline only (0.7691; see the
+top of this README). Every v4 setting was chosen on validation. The
+earlier image models (ResNet18, EfficientNet-B0 v2, hybrid v1) had their
+own single test evaluations during development, listed in the history
+table above; all scored 0.41 or less and none of them is part of the
+final pipeline. The full spec is [`final-pipeline.md`](final-pipeline.md).
 
 ## Inference and demo
 
@@ -275,12 +283,22 @@ PYTHONPATH=src python -m phase2.infer --checkpoint weights/best.pt \
 ```
 
 Video in, timeline out: `phase2.clip_inference` (see "Run it on a video"
-above). The Gradio demo in [`app/`](app/) runs that clip path (video
-upload, optional clicks on the two athletes, at most 30 s on CPU) with the
-out-of-domain caveats in the UI. `python app/build_space.py --out DIR`
-assembles a Space folder locally; nothing is published by it.
+above). Two front ends run that clip path, both with the out-of-domain
+caveats in the UI:
 
-CPU Docker image (inference only — training runs in Colab/Kaggle):
+- [`streamlit/`](streamlit/): the demo meant for Streamlit Community
+  Cloud (free tier). It analyses 10 s of video on CPU and downloads the
+  weights from the
+  [Hugging Face model repo](https://huggingface.co/jowigutierrez/bjj-position-classifier).
+  Tested end to end locally on 2 CPU cores (about 2–3 minutes per run);
+  **not deployed yet**. Run it with
+  `streamlit run phase2/streamlit/streamlit_app.py` from the repo root.
+- [`app/`](app/): a Gradio app (video upload, optional clicks on the two
+  athletes, at most 30 s on CPU), used by the Docker image below.
+  `python app/build_space.py --out DIR` assembles a Space folder locally;
+  nothing is published by it.
+
+CPU Docker image (inference only — training ran on Kaggle (images) and CPU (poses)):
 
 ```bash
 docker build -t bjj-clip-demo .
