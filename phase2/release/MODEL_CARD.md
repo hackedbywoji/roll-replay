@@ -52,8 +52,8 @@ poses from a pose estimator.
 On any other footage (competition video, other gyms or cameras, no-gi),
 predictions are **unvalidated**: no accuracy figure applies. In checks by
 hand on free stock clips, the model labelled a clear throw correctly as
-`takedown`. It also produced absurd labels, such as "standing" for seated
-athletes and "50/50" for a leg entanglement. Running reliably on real
+`takedown`. It also produced absurd labels, such as "standing" for one athlete
+sitting and one kneeling, and "50/50" for a leg entanglement. Running reliably on real
 competition video is the project's next phase.
 
 ## Licences and credit
